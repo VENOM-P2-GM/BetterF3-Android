@@ -162,6 +162,7 @@ private:
     mutable std::mutex m_telemetryMutex;
     std::mutex m_worldUpdateMutex;
     std::chrono::steady_clock::time_point m_previousPlayerTick{};
+    std::chrono::steady_clock::time_point m_lastWorldUpdate{};
     float m_playerTickMs = 0.0f;
     WorldTelemetry m_worldTelemetry;
     betterf3::telemetry::SystemSnapshot m_systemTelemetry;

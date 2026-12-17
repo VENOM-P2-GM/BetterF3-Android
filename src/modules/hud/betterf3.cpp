@@ -5,7 +5,6 @@
 #include "core/GameHooks.hpp"
 #include <betterf3/Version.hpp>
 #include <betterf3/memory/Signatures.hpp>
-#include <betterf3/sdk/client/ClientInstance.hpp>
 #include <betterf3/sdk/render/Block.hpp>
 #include <betterf3/sdk/SafeRead.hpp>
 #include <betterf3/sdk/world/Actor.hpp>
@@ -76,7 +75,6 @@ struct TextTheme {
 };
 
 using DebugLine = betterf3::data::DebugLine;
-using SdkClient = betterf3::sdk::ClientInstance;
 using SdkPlayer = betterf3::sdk::Player;
 using SdkBlockSource = betterf3::sdk::BlockSource;
 using SdkBlock = betterf3::sdk::Block;
@@ -374,7 +372,13 @@ void BetterF3Hud::initialize() {
 }
 
 void BetterF3Hud::onPlayerTick(void* player) {
-    updateWorldTelemetry(player, std::chrono::steady_clock::now());
+    const auto now = std::chrono::steady_clock::now();
+    if (m_lastWorldUpdate.time_since_epoch().count() != 0 &&
+        now >= m_lastWorldUpdate && now - m_lastWorldUpdate < std::chrono::milliseconds(50)) {
+        return;
+    }
+    m_lastWorldUpdate = now;
+    updateWorldTelemetry(player, now);
 }
 
 void BetterF3Hud::onEnable() {
@@ -508,7 +512,13 @@ void BetterF3Hud::updateWorldTelemetry(void* rawPlayer, std::chrono::steady_cloc
     }
 
     auto* player = static_cast<SdkPlayer*>(rawPlayer);
-    if (!playerWorldPosition(player, sample.position)) {
+    // NormalTick can be reached while Bedrock is constructing or tearing down
+    // a player. Do not interpret an actor that has no live world objects as a
+    // ready player; doing so can call world functions during the loading screen.
+    auto* level = player->level();
+    auto* dimension = player->dimension();
+    if (!usablePointer(level) || !usablePointer(dimension) ||
+        !playerWorldPosition(player, sample.position)) {
         m_lastLevel = nullptr;
         m_hasSpeedSample = false;
         m_speed = 0.0f;
@@ -537,8 +547,7 @@ void BetterF3Hud::updateWorldTelemetry(void* rawPlayer, std::chrono::steady_cloc
     }
 
     sample.hasPlayer = true;
-    auto* level = player->level();
-    updateSpeed(usablePointer(level) ? level : nullptr, sample.position, now);
+    updateSpeed(level, sample.position, now);
     sample.speed = m_speed;
 
     if (usablePointer(player->rotationComponent())) {
@@ -546,10 +555,10 @@ void BetterF3Hud::updateWorldTelemetry(void* rawPlayer, std::chrono::steady_cloc
         sample.hasRotation = std::isfinite(sample.rotation.x) && std::isfinite(sample.rotation.y);
     }
 
-    auto* dimension = player->dimension();
-    auto* blockSource = usablePointer(dimension) ? dimension->blockSource() : nullptr;
-    auto* client = static_cast<SdkClient*>(betterf3::hooks::clientInstance());
-    if (!usablePointer(blockSource) && usablePointer(client)) blockSource = client->region();
+    // A dimension can exist for a short time before its block source is ready.
+    // Do not call ClientInstance::region() as a fallback during that window:
+    // the native accessor is not safe while Bedrock is still loading a world.
+    auto* blockSource = dimension->blockSource();
     const bool hasBlockSource = usablePointer(blockSource);
 
     if (const auto block = betterf3::data::blockPosition(
@@ -1140,6 +1149,7 @@ void BetterF3Hud::onDisable() {
             m_previousPlayerTick = {};
             m_playerTickMs = 0.0f;
         }
+        m_lastWorldUpdate = {};
         m_lastLevel = nullptr;
         m_hasSpeedSample = false;
         m_speed = 0.0f;

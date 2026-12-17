@@ -70,4 +70,11 @@ inline bool safeReadValue(const void* source, T& value) noexcept {
     return true;
 }
 
+template <class T>
+inline bool safeReadField(const void* object, std::size_t offset, T& value) noexcept {
+    std::uintptr_t address{};
+    if (!checkedAddress(object, offset, address)) return false;
+    return safeReadValue(reinterpret_cast<const void*>(address), value);
+}
+
 } // namespace betterf3::sdk

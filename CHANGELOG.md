@@ -5,6 +5,15 @@ All notable changes to BetterF3 will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-17
+
+### Fixed
+
+- Avoided unsafe native field dereferences while Bedrock is constructing a player or world.
+- Deferred world telemetry until valid level and dimension objects are available.
+- Removed the ClientInstance region fallback during world loading, where the native accessor can be unavailable.
+- Throttled world telemetry sampling to reduce work in the game tick hook.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

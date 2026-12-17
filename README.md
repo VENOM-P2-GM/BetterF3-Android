@@ -76,17 +76,17 @@ The package contains `manifest.json`, `libBetterF3.so`, `icon.png`, and the Mine
 
 ## Releases and lip metadata
 
-The package id and release version live in [`lip.toml`](lip.toml). Releases are made from matching tags. For version `0.1.0`:
+The package id and release version live in [`lip.toml`](lip.toml). Releases are made from matching tags. For version `0.1.1`:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
 The [release workflow](.github/workflows/release.yml) checks that the tag matches `lip.toml`, builds with NDK r28c, creates `BetterF3.mcmod`, and attaches it to the GitHub release. The resulting URL is the one used by lip:
 
 ```text
-https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.1.0/BetterF3.mcmod
+https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.1.1/BetterF3.mcmod
 ```
 
 ## Compatibility and safety

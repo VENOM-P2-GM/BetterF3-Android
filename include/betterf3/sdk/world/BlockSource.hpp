@@ -3,6 +3,7 @@
 #include <betterf3/memory/Signatures.hpp>
 #include <betterf3/sdk/Memory.hpp>
 #include <betterf3/sdk/Offsets.hpp>
+#include <betterf3/sdk/SafeRead.hpp>
 #include <betterf3/sdk/Types.hpp>
 
 namespace betterf3::sdk {
@@ -18,8 +19,15 @@ public:
         return function ? function(this) : -1;
     }
 
-    int minHeight() const { return field<std::int16_t>(this, offsets::BlockSource::mMinHeight); }
-    int maxHeight() const { return field<std::int16_t>(this, offsets::BlockSource::mMaxHeight); }
+    int minHeight() const {
+        std::int16_t value{};
+        return safeReadField(this, offsets::BlockSource::mMinHeight, value) ? value : 0;
+    }
+
+    int maxHeight() const {
+        std::int16_t value{};
+        return safeReadField(this, offsets::BlockSource::mMaxHeight, value) ? value : 0;
+    }
 
     const class Block* block(const BlockPos& position) const {
         using Function = const class Block* (*)(const BlockSource*, const BlockPos&);
