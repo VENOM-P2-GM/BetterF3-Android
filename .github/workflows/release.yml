@@ -44,7 +44,18 @@ jobs:
 
       - name: Extract release notes from CHANGELOG.md
         run: |
-          awk '/^## \[/{if (found) exit; found=1} found' CHANGELOG.md > release-notes.md
+          TAG="${GITHUB_REF_NAME#v}"
+          awk -v target="## [$TAG]" '
+            index($0, target) == 1 { found=1 }
+            found {
+              if ($0 ~ /^## \[/ && index($0, target) != 1) exit
+              print
+            }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "No changelog section found for [$TAG]"
+            exit 1
+          fi
           cat release-notes.md
 
       - uses: softprops/action-gh-release@v2
