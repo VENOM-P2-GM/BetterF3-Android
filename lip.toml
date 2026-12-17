@@ -1,0 +1,17 @@
+format = 4
+id = "github.com/VENOM-P2-GM/BetterF3-Android"
+version = "0.1.0"
+
+[info]
+name = "BetterF3"
+description = "A standalone color-coded F3-style HUD for Minecraft Bedrock on Android."
+tags = ["hud", "minecraft", "android"]
+logo = "https://github.com/VENOM-P2-GM/BetterF3-Android/raw/refs/heads/main/assets/betterf3.png"
+
+[[variants.""]]
+side = "client"
+platform = "android-arm64"
+
+[[variants."".assets]]
+type = "mcmod"
+urls = ["https://{{id}}/releases/download/v{{version}}/BetterF3.mcmod"]

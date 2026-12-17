@@ -1,0 +1,12 @@
+.xmake/
+build/
+.cache/
+*.mcmod
+*.so
+*.a
+compile_commands.json
+
+# Local Android tooling
+.android/
+__pycache__/
+*.pyc
