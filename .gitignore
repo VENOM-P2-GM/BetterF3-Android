@@ -1,0 +1,13 @@
+build/
+.xmake/
+.vscode/
+.idea/
+.DS_Store
+compile_commands.json
+*.so
+*.levipack
+*.mcmod
+*.zip
+lightdocs
+__pycache__/
+*.py[cod]
