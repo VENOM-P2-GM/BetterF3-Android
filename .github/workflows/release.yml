@@ -16,10 +16,17 @@ jobs:
       - name: Check tag matches lip.toml version
         run: |
           TAG="${GITHUB_REF_NAME#v}"
+          BASE_TAG="${TAG%%-*}"
           VER=$(grep -oP '^version\s*=\s*"\K[^"]+' lip.toml)
-          if [ "$TAG" != "$VER" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match lip.toml version $VER — lip would skip this release."
+          if [ "$BASE_TAG" != "$VER" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match lip.toml version $VER. Stable tags may be v$VER; experimental tags may append a suffix such as -test.1."
             exit 1
+          fi
+
+          if [[ "$TAG" == *-* ]]; then
+            echo "Building experimental prerelease $GITHUB_REF_NAME"
+          else
+            echo "Building stable release $GITHUB_REF_NAME"
           fi
 
       - name: Setup xmake
@@ -44,4 +51,5 @@ jobs:
         with:
           name: ${{ github.ref_name }}
           body_path: release-notes.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: build/android/arm64-v8a/release/BetterF3.mcmod

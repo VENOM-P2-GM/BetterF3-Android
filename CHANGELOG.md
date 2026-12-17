@@ -2,6 +2,14 @@
 
 All notable changes to BetterF3 are documented here.
 
+## [0.2.0-test.1] - 2026-12-17
+
+### Testing
+
+- Experimental ARM64 package rebuilt from the standalone BetterTools PR #23 runtime.
+- This prerelease is intended for Android 16 and Minecraft Bedrock Native world-loading verification.
+- Do not keep an older BetterTools package enabled alongside this build.
+
 ## [0.2.0] - 2026-12-17
 
 ### Changed
