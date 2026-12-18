@@ -108,6 +108,8 @@ private:
     Settings settings() const;
     void toggleOverlay() noexcept;
     void setOverlayOpen(bool open) noexcept;
+    static void onWorldRender(void* levelRenderer, void* screenContext);
+    void renderChunkBorder(void* levelRenderer, void* screenContext);
     void onF3ButtonClick();
     void registerOverlayButton();
     void clearOverlay();
@@ -120,6 +122,8 @@ private:
     void submitEditor(float leftWidth, float leftHeight,
                       float rightX, float rightY, float rightWidth, float rightHeight,
                       bool showRight, const Settings& config) const;
+
+    static std::atomic<BetterF3Module*> s_instance;
 
     mutable std::mutex m_mutex;
     Settings m_settings;
