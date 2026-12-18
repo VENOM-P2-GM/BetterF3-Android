@@ -3,6 +3,8 @@
 #include "betterf3_telemetry.hpp"
 
 #include "core/GameHooks.hpp"
+#include "core/RenderState.hpp"
+#include "core/WorldRenderPass.hpp"
 #include "config/ConfigManager.hpp"
 #include "../misc/overlay_button_style.hpp"
 #include <bettertools/Version.hpp>
@@ -12,6 +14,7 @@
 #include <bettertools/sdk/client/ClientInstance.hpp>
 #include <bettertools/sdk/render/Block.hpp>
 #include <bettertools/sdk/SafeRead.hpp>
+#include <bettertools/sdk/offsets/Render.hpp>
 #include <bettertools/sdk/world/Actor.hpp>
 #include <bettertools/sdk/world/BlockSource.hpp>
 #include <bettertools/sdk/world/Dimension.hpp>
@@ -91,6 +94,10 @@ using GetBrightnessFn = float (*)(SdkBlockSource*, const SdkBlockPos&);
 using IsSolidBlockFn = bool (*)(SdkBlockSource*, const SdkBlockPos&);
 using GetWorldTimeFn = std::int32_t (*)(void*);
 using HitResultGetEntityFn = void* (*)(const void*);
+using TessellatorBeginFn = void (*)(void*, void*, int, int, int);
+using TessellatorColorFn = void (*)(void*, float, float, float, float);
+using TessellatorVertexFn = void (*)(void*, float, float, float);
+using RenderMeshImmediatelyFn = void (*)(void*, void*, void*, char*);
 GetLocalPlayerFn getLocalPlayer = nullptr;
 GetDimensionIdFn getDimensionId = nullptr;
 GetBlockFn getBlock = nullptr;
@@ -98,6 +105,10 @@ GetBrightnessFn getBrightness = nullptr;
 IsSolidBlockFn isSolidBlock = nullptr;
 GetWorldTimeFn getWorldTime = nullptr;
 HitResultGetEntityFn getHitEntity = nullptr;
+TessellatorBeginFn tessellatorBegin = nullptr;
+TessellatorColorFn tessellatorColor = nullptr;
+TessellatorVertexFn tessellatorVertex = nullptr;
+RenderMeshImmediatelyFn renderMeshImmediately = nullptr;
 
 bool usablePointer(const void* pointer) {
     constexpr std::uintptr_t AddressMask = 0x00FFFFFFFFFFFFFFULL;
@@ -105,6 +116,13 @@ bool usablePointer(const void* pointer) {
     constexpr std::uintptr_t MaximumAddress = 0x0001000000000000ULL;
     const auto address = reinterpret_cast<std::uintptr_t>(pointer) & AddressMask;
     return address >= MinimumAddress && address < MaximumAddress;
+}
+
+template <class T>
+bool safeField(const void* base, std::size_t offset, T& value) {
+    std::uintptr_t address{};
+    return bettertools::sdk::checkedAddress(base, offset, address) &&
+           bettertools::sdk::safeReadValue(reinterpret_cast<const void*>(address), value);
 }
 
 void resolveGameFunctions() {
@@ -123,6 +141,14 @@ void resolveGameFunctions() {
         bettertools::memory::resolve(SignatureId::Time));
     if (!getHitEntity) getHitEntity = reinterpret_cast<HitResultGetEntityFn>(
         bettertools::memory::resolve(SignatureId::HitResultGetEntity));
+    if (!tessellatorBegin) tessellatorBegin = reinterpret_cast<TessellatorBeginFn>(
+        bettertools::memory::resolve(SignatureId::TessellatorBegin));
+    if (!tessellatorColor) tessellatorColor = reinterpret_cast<TessellatorColorFn>(
+        bettertools::memory::resolve(SignatureId::TessellatorColor));
+    if (!tessellatorVertex) tessellatorVertex = reinterpret_cast<TessellatorVertexFn>(
+        bettertools::memory::resolve(SignatureId::TessellatorVertex));
+    if (!renderMeshImmediately) renderMeshImmediately = reinterpret_cast<RenderMeshImmediatelyFn>(
+        bettertools::memory::resolve(SignatureId::MeshHelpersRenderMeshImmediately2));
 }
 
 bool finiteVector(const bettertools::sdk::Vec3& value) {
@@ -330,10 +356,16 @@ void drawColumn(std::vector<pl::modmenu::DrawCommand>& commands,
 
 } // namespace
 
+std::atomic<BetterF3Module*> BetterF3Module::s_instance{nullptr};
+
 BetterF3Module::BetterF3Module()
-    : Module("BetterF3", "A color-coded F3-style Bedrock HUD with live world, target, graphics, and system telemetry.") {}
+    : Module("BetterF3", "A color-coded F3-style Bedrock HUD with live world, target, graphics, and system telemetry.") {
+    s_instance.store(this, std::memory_order_release);
+}
 
 BetterF3Module::~BetterF3Module() {
+    auto* expected = this;
+    s_instance.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
     pl::modmenu::unregisterButton(F3ButtonId);
 }
 
@@ -344,6 +376,8 @@ void BetterF3Module::onInit() {
         [this](const bettertools::events::LocalPlayerTickEvent& event) {
             updateWorldTelemetry(event.player, std::chrono::steady_clock::now());
         });
+    (void)bettertools::core::worldrender::subscribe(
+        bettertools::core::worldrender::Phase::After, &BetterF3Module::onWorldRender);
 }
 
 void BetterF3Module::onEnable() {
@@ -364,6 +398,128 @@ void BetterF3Module::toggleOverlay() noexcept {
 
 void BetterF3Module::setOverlayOpen(bool open) noexcept {
     m_overlayOpen.store(open, std::memory_order_relaxed);
+}
+
+void BetterF3Module::onWorldRender(void* levelRenderer, void* screenContext) {
+    if (auto* instance = s_instance.load(std::memory_order_acquire)) {
+        instance->renderChunkBorder(levelRenderer, screenContext);
+    }
+}
+
+void BetterF3Module::renderChunkBorder(void* levelRenderer, void* screenContext) {
+    if (!m_overlayOpen.load(std::memory_order_relaxed) ||
+        !usablePointer(levelRenderer) || !usablePointer(screenContext) ||
+        !tessellatorBegin || !tessellatorColor || !tessellatorVertex || !renderMeshImmediately) {
+        return;
+    }
+
+    bool showChunkBorder = false;
+    {
+        std::lock_guard lock(m_mutex);
+        showChunkBorder = m_settings.showChunkBorder;
+    }
+    if (!showChunkBorder) return;
+
+    WorldTelemetry world;
+    {
+        std::lock_guard lock(m_telemetryMutex);
+        world = m_worldTelemetry;
+    }
+    if (!world.hasPlayer || !finiteVector(world.position)) return;
+
+    void* tessellator = nullptr;
+    void* playerRenderer = nullptr;
+    if (!safeField(screenContext, bettertools::sdk::offsets::ScreenContext::mTessellator, tessellator) ||
+        !usablePointer(tessellator) ||
+        !safeField(levelRenderer, bettertools::sdk::offsets::LevelRenderer::mLevelRendererPlayer,
+                   playerRenderer) ||
+        !usablePointer(playerRenderer)) {
+        return;
+    }
+
+    bettertools::sdk::Vec3 camera{};
+    if (!safeField(playerRenderer, bettertools::sdk::offsets::LevelRendererPlayer::mCamPos, camera) ||
+        !finiteVector(camera)) {
+        return;
+    }
+
+    void* materialValue = nullptr;
+    if (!safeField(playerRenderer, bettertools::sdk::offsets::LevelRendererPlayer::mSelectionBoxMaterial,
+                   materialValue) || !usablePointer(materialValue)) {
+        return;
+    }
+    void* material = bettertools::core::selectionBoxMaterial(playerRenderer);
+    if (!usablePointer(material)) return;
+
+    bettertools::core::ScopedShaderColor shaderColor(screenContext);
+    if (!shaderColor) return;
+
+    constexpr float bottom = -64.0f;
+    constexpr float top = 320.0f;
+    constexpr int chunkSize = 16;
+    constexpr float verticalSpacing = 2.0f;
+    constexpr int horizontalSpacing = 2;
+    constexpr std::uint32_t cornerColor = 0xFF0000FFu;
+    constexpr std::uint32_t middleColor = 0xFF00FFFFu;
+    constexpr std::uint32_t adjacentColor = 0xFFFF0000u;
+
+    const float chunkX = std::floor(world.position.x / static_cast<float>(chunkSize)) * chunkSize - camera.x;
+    const float chunkZ = std::floor(world.position.z / static_cast<float>(chunkSize)) * chunkSize - camera.z;
+    const int verticalRows = static_cast<int>(std::floor((top - bottom) / verticalSpacing)) + 1;
+    const int verticalColumns = chunkSize / horizontalSpacing + 1;
+    constexpr int adjacentColumns = 12;
+    const int lineCount = (verticalRows + verticalColumns) * 4 + adjacentColumns;
+    tessellatorBegin(tessellator, nullptr, 4, lineCount * 2, 0);
+
+    const auto setColor = [&](std::uint32_t color) {
+        tessellatorColor(tessellator,
+            static_cast<float>((color >> 16) & 0xFFu) / 255.0f,
+            static_cast<float>((color >> 8) & 0xFFu) / 255.0f,
+            static_cast<float>(color & 0xFFu) / 255.0f,
+            static_cast<float>((color >> 24) & 0xFFu) / 255.0f);
+    };
+    const auto verticalLine = [&](float x, float z) {
+        tessellatorVertex(tessellator, x, bottom - camera.y, z);
+        tessellatorVertex(tessellator, x, top - camera.y, z);
+    };
+    const auto verticalRing = [&](float offset) {
+        verticalLine(chunkX + offset, chunkZ);
+        verticalLine(chunkX + offset, chunkZ + chunkSize);
+        verticalLine(chunkX, chunkZ + offset);
+        verticalLine(chunkX + chunkSize, chunkZ + offset);
+    };
+
+    setColor(cornerColor);
+    verticalRing(0.0f);
+    verticalRing(static_cast<float>(chunkSize));
+
+    setColor(middleColor);
+    for (int column = 1; column * horizontalSpacing < chunkSize; ++column) {
+        verticalRing(static_cast<float>(column * horizontalSpacing));
+    }
+    for (int row = 0; row < verticalRows; ++row) {
+        const float y = bottom + static_cast<float>(row) * verticalSpacing - camera.y;
+        tessellatorVertex(tessellator, chunkX, y, chunkZ);
+        tessellatorVertex(tessellator, chunkX + chunkSize, y, chunkZ);
+        tessellatorVertex(tessellator, chunkX, y, chunkZ);
+        tessellatorVertex(tessellator, chunkX, y, chunkZ + chunkSize);
+        tessellatorVertex(tessellator, chunkX + chunkSize, y, chunkZ);
+        tessellatorVertex(tessellator, chunkX + chunkSize, y, chunkZ + chunkSize);
+        tessellatorVertex(tessellator, chunkX, y, chunkZ + chunkSize);
+        tessellatorVertex(tessellator, chunkX + chunkSize, y, chunkZ + chunkSize);
+    }
+
+    setColor(adjacentColor);
+    for (int column = -1; column <= 2; ++column) {
+        for (int row = -1; row <= 2; ++row) {
+            if (column >= 0 && column <= 1 && row >= 0 && row <= 1) continue;
+            verticalLine(chunkX + static_cast<float>(column * chunkSize),
+                         chunkZ + static_cast<float>(row * chunkSize));
+        }
+    }
+
+    alignas(8) char renderData[bettertools::sdk::offsets::OverlayMesh::RenderMeshDataSize]{};
+    renderMeshImmediately(screenContext, tessellator, material, renderData);
 }
 
 void BetterF3Module::onF3ButtonClick() {
@@ -1155,6 +1311,7 @@ void BetterF3Module::onMenuRegistered() {
     toggle("m_showCoordinates", "Precise Coordinates", "world", "true");
     toggle("m_showBlockCoordinates", "Block Coordinates", "world", "true");
     toggle("m_showChunkCoordinates", "Chunk Coordinates", "world", "true");
+    toggle("m_showChunkBorder", "Chunk Border", "world", "true");
     toggle("m_showFacing", "Cardinal Direction", "world", "true");
     toggle("m_showRotation", "Yaw and Pitch", "world", "true");
     toggle("m_showDimension", "Dimension", "world", "true");
@@ -1274,6 +1431,7 @@ void BetterF3Module::loadConfig(const nlohmann::json& j) {
     readBool("m_showNearbyEntities", m_settings.showNearbyEntities);
     readBool("m_showSystem", m_settings.showSystem);
     readBool("m_showTarget", m_settings.showTarget);
+    readBool("m_showChunkBorder", m_settings.showChunkBorder);
     readBool("m_showF3Bottom", m_settings.showF3Bottom);
     readBool("m_background", m_settings.background);
     readBool("m_shadowText", m_settings.shadowText);
@@ -1339,6 +1497,7 @@ void BetterF3Module::saveConfig(nlohmann::json& j) {
     j["m_showNearbyEntities"] = m_settings.showNearbyEntities;
     j["m_showSystem"] = m_settings.showSystem;
     j["m_showTarget"] = m_settings.showTarget;
+    j["m_showChunkBorder"] = m_settings.showChunkBorder;
     j["m_showF3Bottom"] = m_settings.showF3Bottom;
     j["m_background"] = m_settings.background;
     j["m_shadowText"] = m_settings.shadowText;
