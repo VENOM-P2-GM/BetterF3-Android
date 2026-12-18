@@ -2,6 +2,16 @@
 
 All notable changes to BetterF3 are documented here.
 
+## [0.3.0] - 2026-12-18
+
+### Added
+
+- Optional chunk-border outlines around the player while the F3 HUD is open, with a settings toggle.
+
+### Changed
+
+- Replaced the BetterF3 package icon with the updated artwork from Google Drive.
+
 ## [0.2.0-test.1] - 2026-12-17
 
 ### Testing

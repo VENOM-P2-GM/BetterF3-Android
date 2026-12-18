@@ -81,20 +81,20 @@ The package contains the native library, icon, and Minecraft font resource. Its 
 The package metadata is in [`lip.toml`](lip.toml). Push a matching version tag to run the Android build and attach the `.mcmod` asset:
 
 ```sh
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
 The stable release asset URL will be:
 
 ```text
-https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.2.0/BetterF3.mcmod
+https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.3.0/BetterF3.mcmod
 ```
 
 Experimental device-testing builds use a suffix and are marked as GitHub prereleases. For example:
 
 ```text
-https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.2.0-test.1/BetterF3.mcmod
+https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.3.0-test.1/BetterF3.mcmod
 ```
 
 These builds are for Android 16/Minecraft Bedrock Native validation and must not be treated as stable until a world successfully passes `Loading...`.
