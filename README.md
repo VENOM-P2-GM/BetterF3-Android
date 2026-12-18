@@ -28,7 +28,7 @@ The port provides the compact BetterTools-style BetterF3 HUD with:
 
 - Bedrock version, FPS, frame time, game tick time, and TPS
 - Precise, block, chunk-relative, and chunk coordinates
-- Chunk-border outlines around the player while the F3 HUD is open
+- Optional chunk-border outlines around the player while the F3 HUD is open (toggle in Player & World settings)
 - Cardinal direction, yaw, pitch, dimension, and movement speed
 - World day/time, weather, combined brightness, and highest solid block
 - Nearby entity totals with player/mob breakdown

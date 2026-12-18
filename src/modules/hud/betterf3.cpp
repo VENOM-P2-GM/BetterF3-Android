@@ -413,6 +413,13 @@ void BetterF3Module::renderChunkBorder(void* levelRenderer, void* screenContext)
         return;
     }
 
+    bool showChunkBorder = false;
+    {
+        std::lock_guard lock(m_mutex);
+        showChunkBorder = m_settings.showChunkBorder;
+    }
+    if (!showChunkBorder) return;
+
     WorldTelemetry world;
     {
         std::lock_guard lock(m_telemetryMutex);
@@ -1304,6 +1311,7 @@ void BetterF3Module::onMenuRegistered() {
     toggle("m_showCoordinates", "Precise Coordinates", "world", "true");
     toggle("m_showBlockCoordinates", "Block Coordinates", "world", "true");
     toggle("m_showChunkCoordinates", "Chunk Coordinates", "world", "true");
+    toggle("m_showChunkBorder", "Chunk Border", "world", "true");
     toggle("m_showFacing", "Cardinal Direction", "world", "true");
     toggle("m_showRotation", "Yaw and Pitch", "world", "true");
     toggle("m_showDimension", "Dimension", "world", "true");
@@ -1423,6 +1431,7 @@ void BetterF3Module::loadConfig(const nlohmann::json& j) {
     readBool("m_showNearbyEntities", m_settings.showNearbyEntities);
     readBool("m_showSystem", m_settings.showSystem);
     readBool("m_showTarget", m_settings.showTarget);
+    readBool("m_showChunkBorder", m_settings.showChunkBorder);
     readBool("m_showF3Bottom", m_settings.showF3Bottom);
     readBool("m_background", m_settings.background);
     readBool("m_shadowText", m_settings.shadowText);
@@ -1488,6 +1497,7 @@ void BetterF3Module::saveConfig(nlohmann::json& j) {
     j["m_showNearbyEntities"] = m_settings.showNearbyEntities;
     j["m_showSystem"] = m_settings.showSystem;
     j["m_showTarget"] = m_settings.showTarget;
+    j["m_showChunkBorder"] = m_settings.showChunkBorder;
     j["m_showF3Bottom"] = m_settings.showF3Bottom;
     j["m_background"] = m_settings.background;
     j["m_shadowText"] = m_settings.shadowText;

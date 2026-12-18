@@ -54,6 +54,7 @@ private:
         bool showNearbyEntities = true;
         bool showSystem = true;
         bool showTarget = true;
+        bool showChunkBorder = true;
         bool showF3Bottom = true;
         bool background = true;
         bool shadowText = true;
