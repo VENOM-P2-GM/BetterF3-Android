@@ -2,6 +2,16 @@
 
 All notable changes to BetterF3 are documented here.
 
+## [0.4.1] - 2026-12-19
+
+### Fixed
+
+- Restored the world-loading safety work from v0.1.1 that the 0.2.0 BetterTools rebase dropped:
+  - Every world-object read (`Actor`, `Player`, `Level`, `Dimension`, `BlockSource`, `HitResult`, `Weather`) is backed by the `safeReadField`/`safeReadMemory` reader, so an unmapped or half-constructed object returns a fallback instead of faulting while Bedrock constructs a player or world.
+  - World telemetry now waits for valid `level` and `dimension` objects before dereferencing the player, and the unsafe `ClientInstance::region()` fallback is removed.
+  - Player-tick telemetry is throttled to one sample per 50 ms to reduce work in the game tick hook during the loading screen.
+- Host regression tests in `tests/sdk_safe_read_test.cpp` cover unreadable world objects and valid world-object reads.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

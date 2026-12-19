@@ -11,7 +11,6 @@
 #include <bettertools/events/EventBus.hpp>
 #include <bettertools/events/LocalPlayerTickEvent.hpp>
 #include <bettertools/memory/Signatures.hpp>
-#include <bettertools/sdk/client/ClientInstance.hpp>
 #include <bettertools/sdk/render/Block.hpp>
 #include <bettertools/sdk/SafeRead.hpp>
 #include <bettertools/sdk/offsets/Render.hpp>
@@ -91,12 +90,10 @@ struct TextTheme {
 };
 
 using DebugLine = betterf3::data::DebugLine;
-using SdkClient = bettertools::sdk::ClientInstance;
 using SdkPlayer = bettertools::sdk::Player;
 using SdkBlockSource = bettertools::sdk::BlockSource;
 using SdkBlock = bettertools::sdk::Block;
 using SdkBlockPos = bettertools::sdk::BlockPos;
-using GetLocalPlayerFn = SdkPlayer* (*)(SdkClient*);
 using GetDimensionIdFn = int (*)(SdkBlockSource*);
 using GetBlockFn = const SdkBlock* (*)(SdkBlockSource*, const SdkBlockPos&);
 using GetBrightnessFn = float (*)(SdkBlockSource*, const SdkBlockPos&);
@@ -107,7 +104,6 @@ using TessellatorBeginFn = void (*)(void*, void*, int, int, int);
 using TessellatorColorFn = void (*)(void*, float, float, float, float);
 using TessellatorVertexFn = void (*)(void*, float, float, float);
 using RenderMeshImmediatelyFn = void (*)(void*, void*, void*, char*);
-GetLocalPlayerFn getLocalPlayer = nullptr;
 GetDimensionIdFn getDimensionId = nullptr;
 GetBlockFn getBlock = nullptr;
 GetBrightnessFn getBrightness = nullptr;
@@ -136,8 +132,6 @@ bool safeField(const void* base, std::size_t offset, T& value) {
 
 void resolveGameFunctions() {
     using bettertools::memory::SignatureId;
-    if (!getLocalPlayer) getLocalPlayer = reinterpret_cast<GetLocalPlayerFn>(
-        bettertools::memory::resolve(SignatureId::ClientInstanceGetLocalPlayer));
     if (!getDimensionId) getDimensionId = reinterpret_cast<GetDimensionIdFn>(
         bettertools::memory::resolve(SignatureId::BlockSourceGetDimensionId));
     if (!getBlock) getBlock = reinterpret_cast<GetBlockFn>(
@@ -398,7 +392,13 @@ void BetterF3Module::onInit() {
     bettertools::sdk::NearbyActors::initialize();
     bettertools::events::bus().subscribe<bettertools::events::LocalPlayerTickEvent>(
         [this](const bettertools::events::LocalPlayerTickEvent& event) {
-            updateWorldTelemetry(event.player, std::chrono::steady_clock::now());
+            const auto now = std::chrono::steady_clock::now();
+            if (m_lastWorldUpdate.time_since_epoch().count() != 0 &&
+                now >= m_lastWorldUpdate && now - m_lastWorldUpdate < std::chrono::milliseconds(50)) {
+                return;
+            }
+            m_lastWorldUpdate = now;
+            updateWorldTelemetry(event.player, now);
         });
     bettertools::events::bus().subscribe<bettertools::events::ClientInstanceUpdateEvent>(
         [this](const bettertools::events::ClientInstanceUpdateEvent& event) {
@@ -669,7 +669,13 @@ void BetterF3Module::updateWorldTelemetry(void* rawPlayer, std::chrono::steady_c
     }
 
     auto* player = static_cast<SdkPlayer*>(rawPlayer);
-    if (!playerWorldPosition(player, sample.position)) {
+    // NormalTick can be reached while Bedrock is constructing or tearing down
+    // a player. Do not interpret an actor that has no live world objects as a
+    // ready player; doing so can call world functions during the loading screen.
+    auto* level = player->level();
+    auto* dimension = player->dimension();
+    if (!usablePointer(level) || !usablePointer(dimension) ||
+        !playerWorldPosition(player, sample.position)) {
         m_lastLevel = nullptr;
         m_hasSpeedSample = false;
         m_speed = 0.0f;
@@ -698,8 +704,7 @@ void BetterF3Module::updateWorldTelemetry(void* rawPlayer, std::chrono::steady_c
     }
 
     sample.hasPlayer = true;
-    auto* level = player->level();
-    updateSpeed(usablePointer(level) ? level : nullptr, sample.position, now);
+    updateSpeed(level, sample.position, now);
     sample.speed = m_speed;
 
     if (usablePointer(player->rotationComponent())) {
@@ -707,10 +712,10 @@ void BetterF3Module::updateWorldTelemetry(void* rawPlayer, std::chrono::steady_c
         sample.hasRotation = std::isfinite(sample.rotation.x) && std::isfinite(sample.rotation.y);
     }
 
-    auto* dimension = player->dimension();
-    auto* blockSource = usablePointer(dimension) ? dimension->blockSource() : nullptr;
-    auto* client = static_cast<SdkClient*>(bettertools::core::gamehooks::clientInstance());
-    if (!usablePointer(blockSource) && usablePointer(client)) blockSource = client->region();
+    // A dimension can exist for a short time before its block source is ready.
+    // Do not call ClientInstance::region() as a fallback during that window:
+    // the native accessor is not safe while Bedrock is still loading a world.
+    auto* blockSource = dimension->blockSource();
     const bool hasBlockSource = usablePointer(blockSource);
 
     if (const auto block = betterf3::data::blockPosition(
@@ -1500,6 +1505,7 @@ void BetterF3Module::onDisable() {
             m_pieTiming = {};
             m_lastPieFrame = {};
         }
+        m_lastWorldUpdate = {};
         m_lastLevel = nullptr;
         m_hasSpeedSample = false;
         m_speed = 0.0f;
