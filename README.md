@@ -67,6 +67,12 @@ The pie chart is off by default. Enable **Pie Chart** in the *Pie Chart* categor
 | Tick / Render / HUD / Remainder Slice Color | `m_pieTickColor`, `m_pieRenderColor`, `m_pieHudColor`, `m_pieOtherColor` | Slice colors |
 | Pie position | `hudPiePosX`, `hudPiePosY` | Position written by the HUD Editor; `-1` keeps the default lower-right placement |
 
+### Diagnostics and Safe Mode
+
+- Pie timing hooks (update timer + render timer) are only attached while **Pie Chart** is enabled. With the chart off the hook workload is the same as 0.3.0.
+- **Safe Mode (disable telemetry hooks)** in *Version & Performance* turns off every world/HUD hook the mod installs, leaving only the settings menu and the log file. Use it to isolate a hang.
+- Every load writes `BetterF3` lines to logcat (tag `BetterF3`) and to `betterf3.log` in the mod's `config` folder next to `config.json`, covering signature resolution, hook installation, module init, the first `LevelRenderer::renderLevel` pass, the first player tick, and the first HUD frame.
+
 Bedrock does not expose its internal profiler to mods, so the slices cover only what BetterF3 can hook: `ClientInstance::update` (**Tick**), `LevelRenderer::renderLevel` (**Render**), the BetterF3 frame build itself (**HUD**), and the remaining frame interval (**Other / Wait**, which includes UI screens, GPU presentation, and vsync wait). The chart appears in the mod menu as its own **Pie Chart** category.
 
 ## Building
@@ -100,20 +106,20 @@ The package contains the native library, icon, and Minecraft font resource. Its 
 The package metadata is in [`lip.toml`](lip.toml). Push a matching version tag to run the Android build and attach the `.mcmod` asset:
 
 ```sh
-git tag v0.4.1
-git push origin v0.4.1
+git tag v0.4.2
+git push origin v0.4.2
 ```
 
 The stable release asset URL will be:
 
 ```text
-https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.4.1/BetterF3.mcmod
+https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.4.2/BetterF3.mcmod
 ```
 
 Experimental device-testing builds use a suffix and are marked as GitHub prereleases. For example:
 
 ```text
-https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.4.1-test.1/BetterF3.mcmod
+https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.4.2-test.1/BetterF3.mcmod
 ```
 
 These builds are for Android 16/Minecraft Bedrock Native validation and must not be treated as stable until a world successfully passes `Loading...`.

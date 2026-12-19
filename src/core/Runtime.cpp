@@ -5,7 +5,9 @@
 #include "launcher/ExternalButtonRefresh.hpp"
 #include "modules/ModuleRegistry.hpp"
 #include "core/memory/Hooks.hpp"
+#include "core/ModLog.hpp"
 #include <bettertools/events/EventBus.hpp>
+#include <bettertools/Version.hpp>
 #include <bettertools/memory/Signatures.hpp>
 #include <pl/Input.hpp>
 #include <atomic>
@@ -77,6 +79,12 @@ bool Runtime::resolveSignatures() {
     if (resolved.load(std::memory_order_acquire)) return true;
     ResolveGuard guard;
     const bool ok = bettertools::memory::resolveAll("libminecraftpe.so");
+    std::size_t resolvedCount = 0;
+    for (std::size_t id = 0; id < bettertools::memory::SignatureCount; ++id) {
+        if (bettertools::memory::resolve(static_cast<bettertools::memory::SignatureId>(id))) ++resolvedCount;
+    }
+    bettertools::log::write("resolveSignatures: %zu/%zu signatures resolved (ok=%d)",
+                            resolvedCount, bettertools::memory::SignatureCount, ok ? 1 : 0);
     resolved.store(ok, std::memory_order_release);
     return ok;
 }
@@ -110,19 +118,33 @@ void Runtime::wireEvents() {
 bool Runtime::install() {
     std::lock_guard lock(installMutex);
     if (installed.load(std::memory_order_acquire)) return true;
-    if (!resolved.load(std::memory_order_acquire) && !resolveSignatures()) return false;
-    if (!gamehooks::install()) return false;
+    if (!resolved.load(std::memory_order_acquire) && !resolveSignatures()) {
+        bettertools::log::write("install: signature resolution failed");
+        return false;
+    }
+    if (!gamehooks::install()) {
+        bettertools::log::write("install: gamehooks::install failed");
+        return false;
+    }
+    bettertools::log::write("install: gamehooks installed");
     registerAllModules();
+    // Load the saved settings before modules initialise their hooks so a
+    // persisted Safe Mode takes effect for the very first hook subscription.
+    bettertools::config::ConfigManager::get().load();
     wireEvents();
     ModuleRegistry::get().initialize();
-    bettertools::config::ConfigManager::get().load();
     registerModulesWithLauncher();
     installed.store(true, std::memory_order_release);
+    bettertools::log::write("install: complete");
     return true;
 }
 
 void Runtime::minecraftLoaded() {
-    if (!resolveSignatures()) return;
+    bettertools::log::write("minecraftLoaded: resolving signatures");
+    if (!resolveSignatures()) {
+        bettertools::log::write("minecraftLoaded: resolveSignatures returned false");
+        return;
+    }
     if (enabled.load(std::memory_order_acquire)) install();
 }
 
@@ -130,7 +152,14 @@ bool Runtime::load(pl::mod::ModContext& context) {
     mModId = context.id();
     launcher::setJavaVm(context.javaVm());
     mResourceDirectory = context.resourceDir();
-    bettertools::config::ConfigManager::get().setConfigPath((context.configDir() / "config.json").string());
+    const auto configDir = context.configDir();
+    bettertools::config::ConfigManager::get().setConfigPath((configDir / "config.json").string());
+    std::error_code logError;
+    std::filesystem::create_directories(configDir, logError);
+    bettertools::log::setLogFile((configDir / "betterf3.log").string());
+    bettertools::log::write("load: version=%s modId=%s configDir=%s launcher=%d",
+                            std::string(bettertools::Version).c_str(), mModId.c_str(),
+                            configDir.string().c_str(), launcherContext() ? 1 : 0);
     if (!launcherContext()) return true;
     void* minecraft = dlopen("libminecraftpe.so", RTLD_NOW | RTLD_NOLOAD);
     if (minecraft) {

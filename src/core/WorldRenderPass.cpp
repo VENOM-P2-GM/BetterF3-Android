@@ -1,6 +1,7 @@
 #include "WorldRenderPass.hpp"
 
 #include "memory/Hooks.hpp"
+#include "ModLog.hpp"
 #include <bettertools/memory/Signatures.hpp>
 #include <array>
 #include <atomic>
@@ -20,6 +21,7 @@ Callbacks beforeRender{};
 Callbacks afterRender{};
 std::mutex registrationMutex;
 std::atomic<std::uint64_t> renderNanoseconds{0};
+std::atomic<bool> timingEnabled{false};
 
 void draw(const Callbacks& callbacks, void* levelRenderer, void* screenContext) {
     for (const auto& entry : callbacks) {
@@ -31,6 +33,11 @@ void draw(const Callbacks& callbacks, void* levelRenderer, void* screenContext) 
 
 void render(void* levelRenderer, void* screenContext, void* view) {
     draw(beforeRender, levelRenderer, screenContext);
+    if (!timingEnabled.load(std::memory_order_relaxed)) {
+        renderOriginal(levelRenderer, screenContext, view);
+        draw(afterRender, levelRenderer, screenContext);
+        return;
+    }
     const auto renderStart = std::chrono::steady_clock::now();
     renderOriginal(levelRenderer, screenContext, view);
     const auto renderEnd = std::chrono::steady_clock::now();
@@ -46,9 +53,13 @@ void render(void* levelRenderer, void* screenContext, void* view) {
 bool install() {
     if (renderHook) return true;
     const auto address = memory::resolve(memory::SignatureId::RenderLevel);
-    if (!address) return false;
+    if (!address) {
+        bettertools::log::write("worldrender: RenderLevel signature unresolved");
+        return false;
+    }
     renderHook = hooks::install(reinterpret_cast<void*>(address), reinterpret_cast<void*>(render),
                                 reinterpret_cast<void**>(&renderOriginal));
+    bettertools::log::write("worldrender: RenderLevel hook installed=%d", renderHook ? 1 : 0);
     return renderHook != nullptr;
 }
 
@@ -57,6 +68,10 @@ bool install() {
 double consumeRenderDurationMs() {
     const auto nanoseconds = renderNanoseconds.exchange(0, std::memory_order_acq_rel);
     return static_cast<double>(nanoseconds) / 1000000.0;
+}
+
+void setTimingEnabled(bool enabled) {
+    timingEnabled.store(enabled, std::memory_order_relaxed);
 }
 
 bool subscribe(Phase phase, Callback callback) {

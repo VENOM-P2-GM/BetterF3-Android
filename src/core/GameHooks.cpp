@@ -2,6 +2,7 @@
 #include <bettertools/Version.hpp>
 
 #include "core/memory/Hooks.hpp"
+#include "core/ModLog.hpp"
 #include <bettertools/events/EventBus.hpp>
 #include <bettertools/memory/Signatures.hpp>
 #include <bettertools/sdk/offsets/UI.hpp>
@@ -63,6 +64,7 @@ ScreenFn chatOpenOriginal = nullptr;
 ScreenFn chatCloseOriginal = nullptr;
 EglSwapBuffersFn swapBuffersOriginal = nullptr;
 std::atomic<void*> currentClientInstance = nullptr;
+std::atomic<bool> updateTimingEnabled{false};
 std::array<bettertools::hooks::Handle, 26> handles{};
 std::size_t handleCount = 0;
 std::mutex installMutex;
@@ -74,9 +76,15 @@ thread_local std::uint32_t gameModeActionDepth = 0;
 template <class Function>
 bool hookSignature(SignatureId id, void* detour, Function** original) {
     const auto address = bettertools::memory::resolve(id);
-    if (!address) return false;
+    if (!address) {
+        bettertools::log::write("hook: signature %d unresolved", static_cast<int>(id));
+        return false;
+    }
     bettertools::hooks::Handle handle = bettertools::hooks::install(reinterpret_cast<void*>(address), detour, reinterpret_cast<void**>(original));
-    if (!handle) return false;
+    if (!handle) {
+        bettertools::log::write("hook: install failed for signature %d", static_cast<int>(id));
+        return false;
+    }
     if (handleCount < handles.size()) handles[handleCount++] = handle;
     return true;
 }
@@ -246,13 +254,19 @@ bool gameModeAttackDetour(void* gameMode, void* target, bool playPredictiveSound
 
 void* clientUpdateDetour(void* clientInstance, bool value) {
     if (clientInstance) currentClientInstance.store(clientInstance, std::memory_order_release);
-    const auto updateStart = std::chrono::steady_clock::now();
-    void* result = clientUpdateOriginal ? clientUpdateOriginal(clientInstance, value) : nullptr;
-    const double updateMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - updateStart).count();
+    double updateMs = 0.0;
+    void* result = nullptr;
+    if (updateTimingEnabled.load(std::memory_order_relaxed)) {
+        const auto updateStart = std::chrono::steady_clock::now();
+        result = clientUpdateOriginal ? clientUpdateOriginal(clientInstance, value) : nullptr;
+        updateMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - updateStart).count();
+        if (!std::isfinite(updateMs) || updateMs < 0.0) updateMs = 0.0;
+    } else {
+        result = clientUpdateOriginal ? clientUpdateOriginal(clientInstance, value) : nullptr;
+    }
     ClientInstanceUpdateEvent event{
-        reinterpret_cast<bettertools::sdk::ClientInstance*>(clientInstance),
-        std::isfinite(updateMs) && updateMs >= 0.0 ? updateMs : 0.0};
+        reinterpret_cast<bettertools::sdk::ClientInstance*>(clientInstance), updateMs};
     bus().publish(event);
     return result;
 }
@@ -342,6 +356,9 @@ bool install() {
     hookSignature(SignatureId::ContainerScreenControllerOnContainerSlotSelected, reinterpret_cast<void*>(containerSlotSelectedDetour), &containerSlotSelectedOriginal);
     hookEgl();
     installed = tickOriginal != nullptr && clientUpdateOriginal != nullptr;
+    bettertools::log::write("gamehooks: installed=%d (tick=%d update=%d)",
+                            installed ? 1 : 0, tickOriginal != nullptr ? 1 : 0,
+                            clientUpdateOriginal != nullptr ? 1 : 0);
     return installed;
 }
 
@@ -358,6 +375,10 @@ void uninstall() {
 
 void* clientInstance() {
     return currentClientInstance.load(std::memory_order_acquire);
+}
+
+void setUpdateTimingEnabled(bool enabled) {
+    updateTimingEnabled.store(enabled, std::memory_order_relaxed);
 }
 
 std::string gameVersion() {

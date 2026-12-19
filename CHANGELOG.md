@@ -2,6 +2,19 @@
 
 All notable changes to BetterF3 are documented here.
 
+## [0.4.2] - 2026-12-19
+
+### Fixed
+
+- Pie chart timing is now opt-in: the `ClientInstanceUpdateEvent` subscriber, the per-update timer, and the `LevelRenderer::renderLevel` timer are only attached while **Pie Chart** is enabled, so a pie-off build has the same hook workload as 0.3.0.
+- World telemetry is gated on the first `LevelRenderer::renderLevel` pass (a world actually being rendered) instead of the first player tick, so no world-object reads run while Bedrock is still constructing the world.
+- Removed the mutex lock from the `ClientInstance::update` hook path (lock-free accumulator; no mutex work in the game tick hook).
+
+### Added
+
+- **Safe Mode (disable telemetry hooks)** toggle that disables every world/HUD hook while keeping the settings menu.
+- Diagnostic logging to logcat (tag `BetterF3`) and `betterf3.log` in the mod config folder: signature resolution count, hook install results, module init, first render pass, first player tick, and first HUD frame.
+
 ## [0.4.1] - 2026-12-19
 
 ### Fixed

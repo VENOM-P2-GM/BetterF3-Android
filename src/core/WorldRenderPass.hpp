@@ -12,4 +12,8 @@ bool subscribe(Phase phase, Callback callback);
 // BetterF3 frame-time pie chart.
 double consumeRenderDurationMs();
 
+// Enables the per-call timing added for the pie chart. When disabled the
+// render hook body is identical to the pre-pie build.
+void setTimingEnabled(bool enabled);
+
 }

@@ -59,6 +59,7 @@ private:
         bool showTarget = true;
         bool showChunkBorder = true;
         bool showF3Bottom = true;
+        bool safeMode = false;
         bool pieChart = false;
         bool pieLegend = true;
         bool pieShowOther = true;
@@ -157,6 +158,7 @@ private:
                       float rightX, float rightY, float rightWidth, float rightHeight,
                       bool showRight, const Settings& config,
                       const PiePlacement& pie) const;
+    void syncPieTiming();
 
     static std::atomic<BetterF3Module*> s_instance;
 
@@ -166,6 +168,13 @@ private:
     std::atomic<bool> m_resetAnimator{true};
     std::atomic<bool> m_overlaySubmitted{false};
     std::atomic<bool> m_menuRegistered{false};
+    std::atomic<bool> m_pieEnabled{false};
+    std::atomic<bool> m_safeMode{false};
+    std::atomic<bool> m_worldReady{false};
+    std::uint64_t m_updateSubscription = 0;
+    std::atomic<double> m_pendingUpdateMs{0.0};
+    std::atomic<bool> m_loggedFirstTick{false};
+    std::atomic<bool> m_loggedFirstFrame{false};
     betterf3::animation::SlideAnimator m_overlayAnimator;
     std::chrono::steady_clock::time_point m_lastFrameTime{};
 

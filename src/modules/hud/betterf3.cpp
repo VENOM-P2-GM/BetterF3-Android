@@ -3,6 +3,7 @@
 #include "betterf3_telemetry.hpp"
 
 #include "core/GameHooks.hpp"
+#include "core/ModLog.hpp"
 #include "core/RenderState.hpp"
 #include "core/WorldRenderPass.hpp"
 #include "config/ConfigManager.hpp"
@@ -392,28 +393,59 @@ void BetterF3Module::onInit() {
     bettertools::sdk::NearbyActors::initialize();
     bettertools::events::bus().subscribe<bettertools::events::LocalPlayerTickEvent>(
         [this](const bettertools::events::LocalPlayerTickEvent& event) {
+            if (!m_worldReady.load(std::memory_order_relaxed)) return;
+            if (m_safeMode.load(std::memory_order_relaxed)) return;
             const auto now = std::chrono::steady_clock::now();
             if (m_lastWorldUpdate.time_since_epoch().count() != 0 &&
                 now >= m_lastWorldUpdate && now - m_lastWorldUpdate < std::chrono::milliseconds(50)) {
                 return;
             }
             m_lastWorldUpdate = now;
+            if (!m_loggedFirstTick.exchange(true, std::memory_order_relaxed)) {
+                bettertools::log::write("betterf3: first player tick after world ready (player=%p)",
+                                        event.player);
+            }
             updateWorldTelemetry(event.player, now);
-        });
-    bettertools::events::bus().subscribe<bettertools::events::ClientInstanceUpdateEvent>(
-        [this](const bettertools::events::ClientInstanceUpdateEvent& event) {
-            // Each update call reports its measured wall time; the totals are
-            // consumed once per rendered frame by updatePieChart().
-            const double durationMs = std::isfinite(event.durationMs) && event.durationMs >= 0.0
-                ? event.durationMs : 0.0;
-            std::lock_guard<std::mutex> lock(m_pieMutex);
-            m_pieTiming.updateMs += durationMs;
         });
     (void)bettertools::core::worldrender::subscribe(
         bettertools::core::worldrender::Phase::After, &BetterF3Module::onWorldRender);
+    // Pie timing hooks are attached only while the chart is enabled, so a
+    // build with the chart off has the same hook workload as 0.3.0.
+    syncPieTiming();
+    const Settings initial = settings();
+    bettertools::log::write("betterf3: init complete (safeMode=%d pie=%d)",
+                            initial.safeMode ? 1 : 0, initial.pieChart ? 1 : 0);
+}
+
+void BetterF3Module::syncPieTiming() {
+    const Settings config = settings();
+    const bool pie = config.pieChart && !config.safeMode;
+    m_pieEnabled.store(pie, std::memory_order_relaxed);
+    m_safeMode.store(config.safeMode, std::memory_order_relaxed);
+    bettertools::core::worldrender::setTimingEnabled(pie);
+    bettertools::core::gamehooks::setUpdateTimingEnabled(pie);
+    if (pie && m_updateSubscription == 0) {
+        m_updateSubscription = bettertools::events::bus()
+            .subscribe<bettertools::events::ClientInstanceUpdateEvent>(
+                [this](const bettertools::events::ClientInstanceUpdateEvent& event) {
+                    const double durationMs =
+                        std::isfinite(event.durationMs) && event.durationMs >= 0.0
+                            ? event.durationMs : 0.0;
+                    if (durationMs > 0.0) {
+                        double expected = m_pendingUpdateMs.load(std::memory_order_relaxed);
+                        while (!m_pendingUpdateMs.compare_exchange_weak(
+                            expected, expected + durationMs, std::memory_order_relaxed)) {}
+                    }
+                });
+    } else if (!pie && m_updateSubscription != 0) {
+        bettertools::events::bus().unsubscribe(m_updateSubscription);
+        m_updateSubscription = 0;
+        m_pendingUpdateMs.store(0.0, std::memory_order_relaxed);
+    }
 }
 
 void BetterF3Module::onEnable() {
+    bettertools::log::write("betterf3: onEnable");
     setOverlayOpen(true);
     m_resetAnimator.store(true, std::memory_order_relaxed);
 }
@@ -436,10 +468,17 @@ void BetterF3Module::setOverlayOpen(bool open) noexcept {
 void BetterF3Module::onWorldRender(void* levelRenderer, void* screenContext) {
     auto* instance = s_instance.load(std::memory_order_acquire);
     if (!instance) return;
+    if (!instance->m_worldReady.load(std::memory_order_relaxed) &&
+        usablePointer(levelRenderer) && usablePointer(screenContext)) {
+        instance->m_worldReady.store(true, std::memory_order_relaxed);
+        bettertools::log::write("betterf3: world ready (first LevelRenderer render pass, lr=%p sc=%p)",
+                                levelRenderer, screenContext);
+    }
     instance->renderChunkBorder(levelRenderer, screenContext);
 }
 
 void BetterF3Module::renderChunkBorder(void* levelRenderer, void* screenContext) {
+    if (m_safeMode.load(std::memory_order_relaxed)) return;
     if (!m_overlayOpen.load(std::memory_order_relaxed) ||
         !usablePointer(levelRenderer) || !usablePointer(screenContext) ||
         !tessellatorBegin || !tessellatorColor || !tessellatorVertex || !renderMeshImmediately) {
@@ -908,8 +947,9 @@ void BetterF3Module::updatePieChart(const Settings& config, float frameSeconds,
     if (frameMs > 0.0) {
         betterf3::pie::FrameSample sample;
         sample.frameMs = frameMs;
+        const double updateMs = m_pendingUpdateMs.exchange(0.0, std::memory_order_relaxed);
         sample.measuredMs = {
-            m_pieTiming.updateMs,
+            std::isfinite(updateMs) && updateMs >= 0.0 ? updateMs : 0.0,
             std::isfinite(renderMs) && renderMs >= 0.0 ? renderMs : 0.0,
             std::isfinite(m_pieTiming.hudMs) && m_pieTiming.hudMs >= 0.0 ? m_pieTiming.hudMs : 0.0,
         };
@@ -919,7 +959,7 @@ void BetterF3Module::updatePieChart(const Settings& config, float frameSeconds,
     // Update totals accumulate over every ClientInstance::update call inside a
     // frame and are reset once the frame sample has consumed them. The HUD
     // build time is stored at the end of onFrame() for the next sample.
-    m_pieTiming.updateMs = 0.0;
+    m_pendingUpdateMs.store(0.0, std::memory_order_relaxed);
     m_pieTiming.hudMs = 0.0;
 }
 
@@ -1100,6 +1140,10 @@ void BetterF3Module::onFrame() {
     m_lastFrameTime = now;
     const float animationProgress = m_overlayAnimator.update(
         m_overlayOpen.load(std::memory_order_relaxed), frameSeconds);
+    if (m_safeMode.load(std::memory_order_relaxed)) {
+        clearOverlay();
+        return;
+    }
     // The world-render pass records how long recent frames spent inside
     // LevelRenderer::renderLevel. Always consume it so the counter never
     // carries a stale backlog into the next visible frame.
@@ -1485,6 +1529,10 @@ void BetterF3Module::onFrame() {
         std::lock_guard<std::mutex> lock(m_pieMutex);
         m_pieTiming.hudMs = std::isfinite(hudMs) && hudMs >= 0.0 ? hudMs : 0.0;
     }
+    if (!m_loggedFirstFrame.exchange(true, std::memory_order_relaxed)) {
+        bettertools::log::write("betterf3: first HUD frame submitted (%zu commands)",
+                                commands.size());
+    }
     m_overlaySubmitted.store(true, std::memory_order_relaxed);
 }
 
@@ -1506,6 +1554,7 @@ void BetterF3Module::onDisable() {
             m_lastPieFrame = {};
         }
         m_lastWorldUpdate = {};
+        m_worldReady.store(false, std::memory_order_relaxed);
         m_lastLevel = nullptr;
         m_hasSpeedSample = false;
         m_speed = 0.0f;
@@ -1573,6 +1622,7 @@ void BetterF3Module::onMenuRegistered() {
 
     toggle("m_background", "Line Backgrounds", "appearance", "true");
     toggle("m_showF3Bottom", "Show F3 bottom", "appearance", "true");
+    toggle("m_safeMode", "Safe Mode (disable telemetry hooks)", "information", "false");
 
     toggle("m_pieChart", "Pie Chart", "pie", "false");
     auto pieLegend = toggleNode(node("m_pieLegend", "Show Legend", "pie", ConfigControlTypeV2::Toggle), "true");
@@ -1720,6 +1770,7 @@ void BetterF3Module::loadConfig(const nlohmann::json& j) {
     readBool("m_showTarget", m_settings.showTarget);
     readBool("m_showChunkBorder", m_settings.showChunkBorder);
     readBool("m_showF3Bottom", m_settings.showF3Bottom);
+    readBool("m_safeMode", m_settings.safeMode);
     readFloat(HudPiePositionX, m_settings.pieX, -1.0f, 4000.0f);
     readFloat(HudPiePositionY, m_settings.pieY, -1.0f, 4000.0f);
     readBool("m_pieChart", m_settings.pieChart);
@@ -1762,6 +1813,7 @@ void BetterF3Module::loadConfig(const nlohmann::json& j) {
     }
     refreshF3Button = oldShowF3Bottom != m_settings.showF3Bottom;
     lock.unlock();
+    syncPieTiming();
     if (refreshF3Button && m_menuRegistered.load(std::memory_order_relaxed)) {
         registerOverlayButton();
     }
@@ -1799,6 +1851,7 @@ void BetterF3Module::saveConfig(nlohmann::json& j) {
     j["m_showTarget"] = m_settings.showTarget;
     j["m_showChunkBorder"] = m_settings.showChunkBorder;
     j["m_showF3Bottom"] = m_settings.showF3Bottom;
+    j["m_safeMode"] = m_settings.safeMode;
     j[HudPiePositionX] = m_settings.pieX;
     j[HudPiePositionY] = m_settings.pieY;
     j["m_pieChart"] = m_settings.pieChart;
