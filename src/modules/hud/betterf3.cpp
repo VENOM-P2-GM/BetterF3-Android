@@ -53,6 +53,15 @@ constexpr char HudStyleVersion[] = "m_betterF3StyleVersion";
 constexpr char HudElementId[] = "betterf3.panel";
 constexpr char HudTargetElementId[] = "betterf3.target";
 constexpr char F3ButtonId[] = "betterf3.BetterF3.F3";
+constexpr char HudPieElementId[] = "betterf3.pie";
+constexpr char HudPiePositionX[] = "hudPiePosX";
+constexpr char HudPiePositionY[] = "hudPiePosY";
+constexpr float PieLegendGap = 10.0f;
+constexpr float PieRingInnerRatio = 0.48f;
+constexpr float PieMinSize = 40.0f;
+constexpr float PieMaxSize = 220.0f;
+constexpr float PieMaxLegendWidth = 260.0f;
+constexpr float PieMaxSmoothing = 0.95f;
 constexpr int AndroidKeyCodeF3 = 133;
 constexpr float SpacerScale = 0.55f;
 constexpr float FallbackSurfaceWidth = 1920.0f;
@@ -292,6 +301,21 @@ void addKeyValue(std::vector<DebugLine>& lines, std::string_view label, std::str
     lines.push_back(std::move(line));
 }
 
+void addTriangle(std::vector<pl::modmenu::DrawCommand>& commands,
+                 float x1, float y1, float x2, float y2, float x3, float y3,
+                 std::uint32_t color) {
+    pl::modmenu::DrawCommand command{};
+    command.type = pl::modmenu::DrawCommandType::TriangleFilled;
+    command.x = x1;
+    command.y = y1;
+    command.w = x2;
+    command.h = y2;
+    command.x3 = x3;
+    command.y3 = y3;
+    command.color = color;
+    commands.push_back(std::move(command));
+}
+
 void addRectangle(std::vector<pl::modmenu::DrawCommand>& commands,
                   float x, float y, float width, float height, std::uint32_t color) {
     pl::modmenu::DrawCommand command{};
@@ -376,6 +400,15 @@ void BetterF3Module::onInit() {
         [this](const bettertools::events::LocalPlayerTickEvent& event) {
             updateWorldTelemetry(event.player, std::chrono::steady_clock::now());
         });
+    bettertools::events::bus().subscribe<bettertools::events::ClientInstanceUpdateEvent>(
+        [this](const bettertools::events::ClientInstanceUpdateEvent& event) {
+            // Each update call reports its measured wall time; the totals are
+            // consumed once per rendered frame by updatePieChart().
+            const double durationMs = std::isfinite(event.durationMs) && event.durationMs >= 0.0
+                ? event.durationMs : 0.0;
+            std::lock_guard<std::mutex> lock(m_pieMutex);
+            m_pieTiming.updateMs += durationMs;
+        });
     (void)bettertools::core::worldrender::subscribe(
         bettertools::core::worldrender::Phase::After, &BetterF3Module::onWorldRender);
 }
@@ -401,9 +434,9 @@ void BetterF3Module::setOverlayOpen(bool open) noexcept {
 }
 
 void BetterF3Module::onWorldRender(void* levelRenderer, void* screenContext) {
-    if (auto* instance = s_instance.load(std::memory_order_acquire)) {
-        instance->renderChunkBorder(levelRenderer, screenContext);
-    }
+    auto* instance = s_instance.load(std::memory_order_acquire);
+    if (!instance) return;
+    instance->renderChunkBorder(levelRenderer, screenContext);
 }
 
 void BetterF3Module::renderChunkBorder(void* levelRenderer, void* screenContext) {
@@ -845,10 +878,171 @@ void BetterF3Module::updateRendererTelemetry(std::chrono::steady_clock::time_poi
 #endif
 }
 
+void BetterF3Module::updatePieChart(const Settings& config, float frameSeconds,
+                                    std::chrono::steady_clock::time_point now,
+                                    double renderMs) {
+    if (!config.pieChart) {
+        std::lock_guard<std::mutex> lock(m_pieMutex);
+        m_framePie.reset();
+        m_pieTiming = {};
+        m_lastPieFrame = {};
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(m_pieMutex);
+    m_framePie.setSmoothing(config.pieSmoothing);
+
+    double frameMs = 0.0;
+    if (m_lastPieFrame.time_since_epoch().count() != 0 && now >= m_lastPieFrame) {
+        frameMs = std::chrono::duration<double, std::milli>(now - m_lastPieFrame).count();
+    } else if (std::isfinite(frameSeconds) && frameSeconds > 0.0f) {
+        frameMs = static_cast<double>(frameSeconds) * 1000.0;
+    }
+    m_lastPieFrame = now;
+
+    if (frameMs > 0.0) {
+        betterf3::pie::FrameSample sample;
+        sample.frameMs = frameMs;
+        sample.measuredMs = {
+            m_pieTiming.updateMs,
+            std::isfinite(renderMs) && renderMs >= 0.0 ? renderMs : 0.0,
+            std::isfinite(m_pieTiming.hudMs) && m_pieTiming.hudMs >= 0.0 ? m_pieTiming.hudMs : 0.0,
+        };
+        m_framePie.addFrame(sample);
+    }
+
+    // Update totals accumulate over every ClientInstance::update call inside a
+    // frame and are reset once the frame sample has consumed them. The HUD
+    // build time is stored at the end of onFrame() for the next sample.
+    m_pieTiming.updateMs = 0.0;
+    m_pieTiming.hudMs = 0.0;
+}
+
+bool BetterF3Module::appendPieChart(std::vector<pl::modmenu::DrawCommand>& commands,
+                                    const Settings& config, float fontSize,
+                                    float paddingX, float surfaceWidth, float surfaceHeight,
+                                    std::uint32_t backgroundColor, PiePlacement& placement) const {
+    placement = {};
+    if (!config.pieChart) return false;
+
+    betterf3::pie::FrameTimePie snapshot;
+    {
+        std::lock_guard<std::mutex> lock(m_pieMutex);
+        snapshot = m_framePie;
+    }
+    if (!snapshot.hasData()) return false;
+
+    std::array<betterf3::pie::Slice, betterf3::pie::SectionCount> slices{};
+    const std::size_t sliceCount = snapshot.buildSlices(config.pieShowOther, slices);
+    if (sliceCount == 0) return false;
+
+    const float radius = std::clamp(config.pieSize, PieMinSize, PieMaxSize) * 0.5f;
+    const float diameter = radius * 2.0f;
+    const float legendFont = std::max(8.0f, std::min(fontSize, std::max(9.0f, radius * 0.34f)));
+    const float legendLineHeight = std::ceil(legendFont * 1.35f);
+
+    const std::array<std::uint32_t, betterf3::pie::SectionCount> sectionColors{{
+        withOpacity(parseColor(config.pieTickColor,
+            betterf3::pie::sectionMeta(betterf3::pie::Section::Tick).defaultColor), 1.0f),
+        withOpacity(parseColor(config.pieRenderColor,
+            betterf3::pie::sectionMeta(betterf3::pie::Section::Render).defaultColor), 1.0f),
+        withOpacity(parseColor(config.pieHudColor,
+            betterf3::pie::sectionMeta(betterf3::pie::Section::Hud).defaultColor), 1.0f),
+        withOpacity(parseColor(config.pieOtherColor,
+            betterf3::pie::sectionMeta(betterf3::pie::Section::Other).defaultColor), 1.0f),
+    }};
+
+    std::vector<DebugLine> legend;
+    if (config.pieLegend) {
+        legend.reserve(sliceCount);
+        for (std::size_t index = 0; index < sliceCount; ++index) {
+            const auto& slice = slices[index];
+            char text[96];
+            std::snprintf(text, sizeof(text), "%s  %d%%  %.2f ms",
+                          betterf3::pie::sectionMeta(slice.section).label,
+                          slice.percent, slice.milliseconds);
+            DebugLine line;
+            line.add(text, sectionColors[betterf3::pie::sectionIndex(slice.section)]);
+            legend.push_back(std::move(line));
+        }
+    }
+
+    const float legendWidth = legend.empty()
+        ? 0.0f
+        : std::min(PieMaxLegendWidth,
+                   betterf3::data::columnWidth(legend, legendFont, paddingX));
+    const float legendHeight = legend.empty()
+        ? 0.0f
+        : betterf3::data::columnHeight(legend, legendLineHeight, SpacerScale);
+    const float gap = legend.empty() ? 0.0f : PieLegendGap;
+    const float contentWidth = radius * 2.0f + gap + legendWidth;
+    const float contentHeight = std::max(diameter, legendHeight);
+    const float framePadding = config.pieBackground ? 6.0f : 0.0f;
+    const float widgetWidth = contentWidth + framePadding * 2.0f;
+    const float widgetHeight = contentHeight + framePadding * 2.0f;
+
+    float widgetX = config.pieX;
+    float widgetY = config.pieY;
+    if (widgetX < 0.0f) {
+        widgetX = surfaceWidth > 16.0f
+            ? surfaceWidth - widgetWidth - std::max(6.0f, fontSize * 0.5f)
+            : 16.0f;
+    }
+    if (widgetY < 0.0f) {
+        widgetY = surfaceHeight > 16.0f
+            ? surfaceHeight - widgetHeight - std::max(8.0f, fontSize * 0.7f)
+            : std::max(16.0f, config.y + 180.0f);
+    }
+    if (surfaceWidth > 16.0f) {
+        widgetX = std::clamp(widgetX, 0.0f, std::max(0.0f, surfaceWidth - widgetWidth));
+    }
+    if (surfaceHeight > 16.0f) {
+        widgetY = std::clamp(widgetY, 0.0f, std::max(0.0f, surfaceHeight - widgetHeight));
+    }
+
+    const float centerX = widgetX + framePadding + radius;
+    const float centerY = widgetY + framePadding + contentHeight * 0.5f;
+    if (config.pieBackground) {
+        addRectangle(commands, widgetX, widgetY, widgetWidth, widgetHeight, backgroundColor);
+    }
+
+    // Adjacent triangles overlap slightly so anti-aliased edges never leave
+    // background seams between slices.
+    std::array<betterf3::pie::Triangle, betterf3::pie::MaxTriangles> triangles{};
+    const std::size_t triangleCount = betterf3::pie::buildTriangles(
+        centerX, centerY, radius,
+        config.pieRing ? PieRingInnerRatio : 0.0f,
+        std::span<const betterf3::pie::Slice>(slices.data(), sliceCount),
+        betterf3::pie::DefaultStartAngleDegrees, betterf3::pie::DefaultMaxStepDegrees,
+        -0.35f, triangles);
+    for (std::size_t index = 0; index < triangleCount; ++index) {
+        const auto& triangle = triangles[index];
+        addTriangle(commands,
+                    triangle.x1, triangle.y1, triangle.x2, triangle.y2,
+                    triangle.x3, triangle.y3,
+                    sectionColors[betterf3::pie::sectionIndex(triangle.section)]);
+    }
+
+    if (!legend.empty()) {
+        drawColumn(commands, legend, widgetX + framePadding + diameter + gap,
+                   widgetY + framePadding + std::max(0.0f, (contentHeight - legendHeight) * 0.5f),
+                   legendWidth, false, legendFont, legendLineHeight, paddingX,
+                   false, backgroundColor, config.shadowText, config.whiteText);
+    }
+
+    placement.visible = true;
+    placement.x = widgetX;
+    placement.y = widgetY;
+    placement.width = widgetWidth;
+    placement.height = widgetHeight;
+    return true;
+}
+
 void BetterF3Module::submitEditor(float leftWidth, float leftHeight,
                                   float rightX, float rightY, float rightWidth, float rightHeight,
-                                  bool showRight, const Settings& config) const {
-    std::array<pl::modmenu::HudEditorElement, 2> elements{};
+                                  bool showRight, const Settings& config,
+                                  const PiePlacement& pie) const {
+    std::array<pl::modmenu::HudEditorElement, 3> elements{};
     const auto fillElement = [&](pl::modmenu::HudEditorElement& element, const char* id,
                                  const char* label, const char* keyX, const char* keyY,
                                  float x, float y, float width, float height) {
@@ -877,12 +1071,18 @@ void BetterF3Module::submitEditor(float leftWidth, float leftHeight,
                     HudRightPositionX, HudRightPositionY, rightX, rightY, rightWidth, rightHeight);
         count = 2;
     }
+    if (pie.visible && count < elements.size()) {
+        fillElement(elements[count], HudPieElementId, "BetterF3 Pie Chart",
+                    HudPiePositionX, HudPiePositionY, pie.x, pie.y, pie.width, pie.height);
+        ++count;
+    }
     pl::modmenu::submitHudEditorElements(moduleId, std::span(elements.data(), count));
 }
 
 void BetterF3Module::onFrame() {
     const Settings config = settings();
-    const auto now = std::chrono::steady_clock::now();
+    const auto frameStart = std::chrono::steady_clock::now();
+    const auto now = frameStart;
     const bool resetAnimation = m_resetAnimator.exchange(false, std::memory_order_relaxed);
     if (resetAnimation) {
         m_overlayAnimator.reset();
@@ -895,10 +1095,21 @@ void BetterF3Module::onFrame() {
     m_lastFrameTime = now;
     const float animationProgress = m_overlayAnimator.update(
         m_overlayOpen.load(std::memory_order_relaxed), frameSeconds);
+    // The world-render pass records how long recent frames spent inside
+    // LevelRenderer::renderLevel. Always consume it so the counter never
+    // carries a stale backlog into the next visible frame.
+    const double renderMs = bettertools::core::worldrender::consumeRenderDurationMs();
     if (!m_overlayAnimator.visible()) {
+        {
+            std::lock_guard<std::mutex> lock(m_pieMutex);
+            m_pieTiming = {};
+            m_lastPieFrame = {};
+        }
         clearOverlay();
         return;
     }
+
+    updatePieChart(config, frameSeconds, now, renderMs);
 
     updateFps(now);
     updateSystemTelemetry(now);
@@ -1222,8 +1433,10 @@ void BetterF3Module::onFrame() {
         config.backgroundColor, 0xFF000000u | betterf3::data::ColorDefaultBackground);
     const bool drawBackground = config.background && config.backgroundOpacity > 0.01f;
     const std::uint32_t backgroundColor = withOpacity(backgroundRgb, config.backgroundOpacity);
+    const float surfaceHeight = surface.height > 16.0f && std::isfinite(surface.height)
+        ? surface.height : 1080.0f;
     std::vector<pl::modmenu::DrawCommand> commands;
-    commands.reserve((leftLines.size() + rightLines.size()) * 8);
+    commands.reserve((leftLines.size() + rightLines.size()) * 8 + 80);
     const float slideDistance = std::min(surfaceWidth * 0.35f, 360.0f) *
                                 (1.0f - animationProgress);
     const auto animateCommands = [&](std::size_t first, float offsetX) {
@@ -1246,10 +1459,27 @@ void BetterF3Module::onFrame() {
                    config.shadowText, config.whiteText);
         animateCommands(first, slideDistance);
     }
+    PiePlacement pie{};
+    const std::size_t pieStart = commands.size();
+    appendPieChart(commands, config, fontSize, paddingX, surfaceWidth, surfaceHeight,
+                   backgroundColor, pie);
+    if (pie.visible) {
+        for (std::size_t index = pieStart; index < commands.size(); ++index) {
+            commands[index].color = multiplyAlpha(commands[index].color, animationProgress);
+        }
+    }
 
     pl::modmenu::submitDrawCommands(moduleId, commands);
     submitEditor(leftWidth, leftHeight, rightX, rightY, rightWidth, rightHeight,
-                 !rightLines.empty(), config);
+                 !rightLines.empty(), config, pie);
+    // Record how long this HUD frame took (telemetry + command building +
+    // submission); the next frame's pie sample reports it as the HUD slice.
+    {
+        const double hudMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - frameStart).count();
+        std::lock_guard<std::mutex> lock(m_pieMutex);
+        m_pieTiming.hudMs = std::isfinite(hudMs) && hudMs >= 0.0 ? hudMs : 0.0;
+    }
     m_overlaySubmitted.store(true, std::memory_order_relaxed);
 }
 
@@ -1263,6 +1493,12 @@ void BetterF3Module::onDisable() {
             m_worldTelemetry = {};
             m_previousPlayerTick = {};
             m_playerTickMs = 0.0f;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_pieMutex);
+            m_framePie.reset();
+            m_pieTiming = {};
+            m_lastPieFrame = {};
         }
         m_lastLevel = nullptr;
         m_hasSpeedSample = false;
@@ -1289,6 +1525,7 @@ void BetterF3Module::onMenuRegistered() {
         .category("system", "System & Graphics", "OS memory, CPU, display, and GPU telemetry")
         .category("appearance", "Appearance", "Match the compact BetterF3 overlay style")
         .category("palette", "Custom Colors", "Used when Classic BetterF3 Colors is off")
+        .category("pie", "Pie Chart", "Frame-time breakdown of the sections BetterF3 can measure")
         .category("editor", "HUD Editor", "Placement and snapping");
 
     const auto node = [](const char* key, const char* title, const char* category, ConfigControlTypeV2 type) {
@@ -1304,6 +1541,10 @@ void BetterF3Module::onMenuRegistered() {
         auto value = node(key, title, category, ConfigControlTypeV2::Toggle);
         value.defaultValue = defaultValue;
         schema.node(std::move(value));
+    };
+    const auto toggleNode = [](ConfigNodeV2 value, const char* defaultValue) {
+        value.defaultValue = defaultValue;
+        return value;
     };
     toggle("m_showVersion", "Bedrock Version", "information", "true");
     toggle("m_showFps", "FPS and Frame Time", "information", "true");
@@ -1326,6 +1567,46 @@ void BetterF3Module::onMenuRegistered() {
 
     toggle("m_background", "Line Backgrounds", "appearance", "true");
     toggle("m_showF3Bottom", "Show F3 bottom", "appearance", "true");
+
+    toggle("m_pieChart", "Pie Chart", "pie", "false");
+    auto pieLegend = toggleNode(node("m_pieLegend", "Show Legend", "pie", ConfigControlTypeV2::Toggle), "true");
+    pieLegend.visibleWhen = {{"m_pieChart", ConfigConditionOpV2::Truthy, {}}};
+    schema.node(std::move(pieLegend));
+    auto pieOther = toggleNode(node("m_pieShowOther", "Include Unmeasured Remainder", "pie", ConfigControlTypeV2::Toggle), "true");
+    pieOther.visibleWhen = {{"m_pieChart", ConfigConditionOpV2::Truthy, {}}};
+    schema.node(std::move(pieOther));
+    auto pieBackground = toggleNode(node("m_pieBackground", "Chart Background", "pie", ConfigControlTypeV2::Toggle), "true");
+    pieBackground.visibleWhen = {{"m_pieChart", ConfigConditionOpV2::Truthy, {}}};
+    schema.node(std::move(pieBackground));
+    auto pieRing = toggleNode(node("m_pieRing", "Ring Chart", "pie", ConfigControlTypeV2::Toggle), "false");
+    pieRing.visibleWhen = {{"m_pieChart", ConfigConditionOpV2::Truthy, {}}};
+    schema.node(std::move(pieRing));
+    auto pieSize = node("m_pieSize", "Chart Diameter", "pie", ConfigControlTypeV2::SliderFloat);
+    pieSize.minValue = "40";
+    pieSize.maxValue = "220";
+    pieSize.step = "2";
+    pieSize.unit = " px";
+    pieSize.defaultValue = "72";
+    pieSize.visibleWhen = {{"m_pieChart", ConfigConditionOpV2::Truthy, {}}};
+    schema.node(std::move(pieSize));
+    auto pieSmoothing = node("m_pieSmoothing", "Smoothing", "pie", ConfigControlTypeV2::SliderFloat);
+    pieSmoothing.minValue = "0";
+    pieSmoothing.maxValue = "0.95";
+    pieSmoothing.step = "0.05";
+    pieSmoothing.defaultValue = "0.85";
+    pieSmoothing.visibleWhen = {{"m_pieChart", ConfigConditionOpV2::Truthy, {}}};
+    schema.node(std::move(pieSmoothing));
+    const auto pieColor = [&](const char* key, const char* title, const char* defaultValue) {
+        auto value = node(key, title, "pie", ConfigControlTypeV2::Color);
+        value.defaultValue = defaultValue;
+        value.colorAlpha = false;
+        value.visibleWhen = {{"m_pieChart", ConfigConditionOpV2::Truthy, {}}};
+        schema.node(std::move(value));
+    };
+    pieColor("m_pieTickColor", "Tick Slice Color", "#55D7FF");
+    pieColor("m_pieRenderColor", "Render Slice Color", "#55FF55");
+    pieColor("m_pieHudColor", "HUD Slice Color", "#FFAA00");
+    pieColor("m_pieOtherColor", "Remainder Slice Color", "#8A8FA3");
     auto opacity = node("m_backgroundOpacity", "Background Opacity", "appearance", ConfigControlTypeV2::SliderFloat);
     opacity.minValue = "0.05";
     opacity.maxValue = "1";
@@ -1433,6 +1714,19 @@ void BetterF3Module::loadConfig(const nlohmann::json& j) {
     readBool("m_showTarget", m_settings.showTarget);
     readBool("m_showChunkBorder", m_settings.showChunkBorder);
     readBool("m_showF3Bottom", m_settings.showF3Bottom);
+    readFloat(HudPiePositionX, m_settings.pieX, -1.0f, 4000.0f);
+    readFloat(HudPiePositionY, m_settings.pieY, -1.0f, 4000.0f);
+    readBool("m_pieChart", m_settings.pieChart);
+    readBool("m_pieLegend", m_settings.pieLegend);
+    readBool("m_pieShowOther", m_settings.pieShowOther);
+    readBool("m_pieBackground", m_settings.pieBackground);
+    readBool("m_pieRing", m_settings.pieRing);
+    readFloat("m_pieSize", m_settings.pieSize, PieMinSize, PieMaxSize);
+    readFloat("m_pieSmoothing", m_settings.pieSmoothing, 0.0f, PieMaxSmoothing);
+    readString("m_pieTickColor", m_settings.pieTickColor);
+    readString("m_pieRenderColor", m_settings.pieRenderColor);
+    readString("m_pieHudColor", m_settings.pieHudColor);
+    readString("m_pieOtherColor", m_settings.pieOtherColor);
     readBool("m_background", m_settings.background);
     readBool("m_shadowText", m_settings.shadowText);
     readBool("m_whiteText", m_settings.whiteText);
@@ -1499,6 +1793,19 @@ void BetterF3Module::saveConfig(nlohmann::json& j) {
     j["m_showTarget"] = m_settings.showTarget;
     j["m_showChunkBorder"] = m_settings.showChunkBorder;
     j["m_showF3Bottom"] = m_settings.showF3Bottom;
+    j[HudPiePositionX] = m_settings.pieX;
+    j[HudPiePositionY] = m_settings.pieY;
+    j["m_pieChart"] = m_settings.pieChart;
+    j["m_pieLegend"] = m_settings.pieLegend;
+    j["m_pieShowOther"] = m_settings.pieShowOther;
+    j["m_pieBackground"] = m_settings.pieBackground;
+    j["m_pieRing"] = m_settings.pieRing;
+    j["m_pieSize"] = m_settings.pieSize;
+    j["m_pieSmoothing"] = m_settings.pieSmoothing;
+    j["m_pieTickColor"] = m_settings.pieTickColor;
+    j["m_pieRenderColor"] = m_settings.pieRenderColor;
+    j["m_pieHudColor"] = m_settings.pieHudColor;
+    j["m_pieOtherColor"] = m_settings.pieOtherColor;
     j["m_background"] = m_settings.background;
     j["m_shadowText"] = m_settings.shadowText;
     j["m_whiteText"] = m_settings.whiteText;

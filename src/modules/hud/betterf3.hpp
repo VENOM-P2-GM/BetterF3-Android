@@ -3,14 +3,17 @@
 #include "../Module.hpp"
 #include "betterf3_animation.hpp"
 #include "betterf3_data.hpp"
+#include "betterf3_pie.hpp"
 #include "betterf3_telemetry.hpp"
 
 #include <bettertools/sdk/Types.hpp>
+#include <pl/ModMenu.hpp>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <vector>
 
 class BetterF3Module : public Module {
 public:
@@ -56,6 +59,19 @@ private:
         bool showTarget = true;
         bool showChunkBorder = true;
         bool showF3Bottom = true;
+        bool pieChart = false;
+        bool pieLegend = true;
+        bool pieShowOther = true;
+        bool pieBackground = true;
+        bool pieRing = false;
+        float pieSize = 72.0f;
+        float pieX = -1.0f;
+        float pieY = -1.0f;
+        float pieSmoothing = 0.85f;
+        std::string pieTickColor = "#55D7FF";
+        std::string pieRenderColor = "#55FF55";
+        std::string pieHudColor = "#FFAA00";
+        std::string pieOtherColor = "#8A8FA3";
         bool background = true;
         bool shadowText = true;
         bool whiteText = false;
@@ -120,9 +136,27 @@ private:
     void updateWorldTelemetry(void* player, std::chrono::steady_clock::time_point now);
     void updateSystemTelemetry(std::chrono::steady_clock::time_point now);
     void updateRendererTelemetry(std::chrono::steady_clock::time_point now);
+    struct PieTiming {
+        double updateMs = 0.0;
+        double hudMs = 0.0;
+    };
+    struct PiePlacement {
+        bool visible = false;
+        float x = 0.0f;
+        float y = 0.0f;
+        float width = 0.0f;
+        float height = 0.0f;
+    };
+    void updatePieChart(const Settings& config, float frameSeconds,
+                        std::chrono::steady_clock::time_point now, double renderMs);
+    bool appendPieChart(std::vector<pl::modmenu::DrawCommand>& commands,
+                        const Settings& config, float fontSize, float paddingX,
+                        float surfaceWidth, float surfaceHeight,
+                        std::uint32_t backgroundColor, PiePlacement& placement) const;
     void submitEditor(float leftWidth, float leftHeight,
                       float rightX, float rightY, float rightWidth, float rightHeight,
-                      bool showRight, const Settings& config) const;
+                      bool showRight, const Settings& config,
+                      const PiePlacement& pie) const;
 
     static std::atomic<BetterF3Module*> s_instance;
 
@@ -134,6 +168,11 @@ private:
     std::atomic<bool> m_menuRegistered{false};
     betterf3::animation::SlideAnimator m_overlayAnimator;
     std::chrono::steady_clock::time_point m_lastFrameTime{};
+
+    mutable std::mutex m_pieMutex;
+    betterf3::pie::FrameTimePie m_framePie;
+    PieTiming m_pieTiming;
+    std::chrono::steady_clock::time_point m_lastPieFrame{};
 
     std::chrono::steady_clock::time_point m_fpsWindowStart{};
     std::uint32_t m_fpsFrameCount = 0;
