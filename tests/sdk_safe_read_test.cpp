@@ -2,6 +2,12 @@
 #include <bettertools/sdk/offsets/Render.hpp>
 #include <bettertools/sdk/render/Block.hpp>
 #include <bettertools/sdk/render/LevelRenderer.hpp>
+#include <bettertools/sdk/world/Actor.hpp>
+#include <bettertools/sdk/world/BlockSource.hpp>
+#include <bettertools/sdk/world/Dimension.hpp>
+#include <bettertools/sdk/world/HitResult.hpp>
+#include <bettertools/sdk/world/Level.hpp>
+#include <bettertools/sdk/world/Weather.hpp>
 
 #include <array>
 #include <cassert>
@@ -224,6 +230,74 @@ void testRenderChunkCoordinatorRejectsInvalidNodesAndStopsCycles() {
     assert(visits == 1);
 }
 
+
+void testWorldSdkRejectsUnreadableObjects() {
+    // The world-loading fix routes every world-object field read through
+    // safeReadMemory so an unmapped or half-constructed object returns a
+    // fallback instead of faulting while Bedrock is still loading a world.
+    const auto* invalidActor = reinterpret_cast<const bettertools::sdk::Actor*>(std::uintptr_t{1});
+    assert(invalidActor->stateVectorComponent() == nullptr);
+    assert(invalidActor->rotationComponent() == nullptr);
+    assert(invalidActor->level() == nullptr);
+    assert(invalidActor->dimension() == nullptr);
+    assert(invalidActor->hurtTime() == 0);
+    assert(invalidActor->categories() == 0);
+    assert(invalidActor->position().x == 0.0f);
+
+    const auto* invalidPlayer = reinterpret_cast<const bettertools::sdk::Player*>(std::uintptr_t{1});
+    assert(invalidPlayer->skin() == nullptr);
+
+    const auto* invalidDimension = reinterpret_cast<const bettertools::sdk::Dimension*>(std::uintptr_t{1});
+    assert(invalidDimension->blockSource() == nullptr);
+    assert(invalidDimension->weather() == nullptr);
+
+    const auto* invalidBlockSource = reinterpret_cast<const bettertools::sdk::BlockSource*>(std::uintptr_t{1});
+    assert(invalidBlockSource->minHeight() == 0);
+    assert(invalidBlockSource->maxHeight() == 0);
+
+    const auto* invalidLevel = reinterpret_cast<const bettertools::sdk::Level*>(std::uintptr_t{1});
+    assert(invalidLevel->actorManager() == nullptr);
+    assert(invalidLevel->storedHitResult() == nullptr);
+
+    const auto* invalidHit = reinterpret_cast<const bettertools::sdk::HitResult*>(std::uintptr_t{1});
+    assert(invalidHit->type() == 0);
+    assert(invalidHit->facing() == -1);
+    assert(invalidHit->position().x == 0.0f);
+    assert(invalidHit->blockPosition().x == 0);
+
+    const auto* invalidWeather = reinterpret_cast<const bettertools::sdk::Weather*>(std::uintptr_t{1});
+    assert(invalidWeather->rainLevel() == 0.0f);
+    assert(invalidWeather->lightningLevel() == 0.0f);
+}
+
+void testWorldSdkReadsValidObjects() {
+    alignas(16) std::byte actorStorage[bettertools::sdk::offsets::Actor::mCategories + sizeof(std::uint32_t)]{};
+    auto* actor = ::new (actorStorage) bettertools::sdk::Actor;
+    void* dimensionPointer = actorStorage;
+    store(actorStorage, bettertools::sdk::offsets::Actor::mDimension, dimensionPointer);
+    const std::uint32_t category = bettertools::sdk::offsets::ActorCategories::IsPlayer;
+    store(actorStorage, bettertools::sdk::offsets::Actor::mCategories, category);
+    const int hurt = 7;
+    store(actorStorage, bettertools::sdk::offsets::Actor::mHurtTime, hurt);
+    assert(actor->dimension() == reinterpret_cast<bettertools::sdk::Dimension*>(actorStorage));
+    assert(actor->categories() == category);
+    assert(actor->hurtTime() == hurt);
+
+    alignas(16) std::byte weatherStorage[bettertools::sdk::offsets::Weather::mTargetLightningLevel + sizeof(float)]{};
+    auto* weather = ::new (weatherStorage) bettertools::sdk::Weather;
+    const float rain = 0.75f;
+    store(weatherStorage, bettertools::sdk::offsets::Weather::mRainLevel, rain);
+    assert(weather->rainLevel() == rain);
+    assert(weather->lightningLevel() == 0.0f);
+
+    alignas(16) std::byte levelStorage[bettertools::sdk::offsets::Level::mActorManager + sizeof(void*)]{};
+    auto* level = ::new (levelStorage) bettertools::sdk::Level;
+    assert(level->storedHitResult() == nullptr);
+    void* actorManager = weatherStorage;
+    store(levelStorage, bettertools::sdk::offsets::Level::mActorManager, actorManager);
+    assert(level->actorManager() == actorManager);
+}
+
 } // namespace
 
 int main() {
@@ -234,4 +308,6 @@ int main() {
     testBlockFullNameRejectsUnreadableBuffer();
     testRenderChunkCoordinatorAccess();
     testRenderChunkCoordinatorRejectsInvalidNodesAndStopsCycles();
+    testWorldSdkRejectsUnreadableObjects();
+    testWorldSdkReadsValidObjects();
 }

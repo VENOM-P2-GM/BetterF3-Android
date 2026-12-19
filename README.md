@@ -29,6 +29,7 @@ The port provides the compact BetterTools-style BetterF3 HUD with:
 - Bedrock version, FPS, frame time, game tick time, and TPS
 - Precise, block, chunk-relative, and chunk coordinates
 - Optional chunk-border outlines around the player while the F3 HUD is open (toggle in Player & World settings)
+- Optional **Pie Chart** widget with the frame-time split between tick, render, HUD build, and the unmeasured remainder of each frame (toggle, size, smoothing, legend, ring mode, and colors in the Pie Chart settings; draggable in the HUD Editor as *BetterF3 Pie Chart*)
 - Cardinal direction, yaw, pitch, dimension, and movement speed
 - World day/time, weather, combined brightness, and highest solid block
 - Nearby entity totals with player/mob breakdown
@@ -49,6 +50,30 @@ Configuration uses the original BetterTools-style JSON layout under the mod's Le
 ```
 
 Only the `BetterF3` module is written under the `Modules` object. The F3 overlay and module settings can be changed through LeviLauncher's mod menu.
+
+### Pie Chart settings
+
+The pie chart is off by default. Enable **Pie Chart** in the *Pie Chart* category, then adjust:
+
+| Setting | Key | Description |
+| --- | --- | --- |
+| Pie Chart | `m_pieChart` | Enable the frame-time pie chart widget |
+| Show Legend | `m_pieLegend` | Draw the per-section label, percentage, and millisecond legend beside the chart |
+| Include Unmeasured Remainder | `m_pieShowOther` | Include the *Other / Wait* slice (frame time not spent in a hooked section); turn off to renormalise the measured slices to 100% |
+| Chart Background | `m_pieBackground` | Draw the HUD background behind the chart |
+| Ring Chart | `m_pieRing` | Draw a ring/donut instead of a solid pie |
+| Chart Diameter | `m_pieSize` | Chart diameter in pixels (40 to 220) |
+| Smoothing | `m_pieSmoothing` | Exponential smoothing factor for the frame samples (0 to 0.95) |
+| Tick / Render / HUD / Remainder Slice Color | `m_pieTickColor`, `m_pieRenderColor`, `m_pieHudColor`, `m_pieOtherColor` | Slice colors |
+| Pie position | `hudPiePosX`, `hudPiePosY` | Position written by the HUD Editor; `-1` keeps the default lower-right placement |
+
+### Diagnostics and Safe Mode
+
+- Pie timing hooks (update timer + render timer) are only attached while **Pie Chart** is enabled. With the chart off the hook workload is the same as 0.3.0.
+- **Safe Mode (disable telemetry hooks)** in *Version & Performance* turns off every world/HUD hook the mod installs, leaving only the settings menu and the log file. Use it to isolate a hang.
+- Every load writes `BetterF3` lines to logcat (tag `BetterF3`) and to `betterf3.log` in the mod's `config` folder next to `config.json`, covering signature resolution, hook installation, module init, the first `LevelRenderer::renderLevel` pass, the first player tick, and the first HUD frame.
+
+Bedrock does not expose its internal profiler to mods, so the slices cover only what BetterF3 can hook: `ClientInstance::update` (**Tick**), `LevelRenderer::renderLevel` (**Render**), the BetterF3 frame build itself (**HUD**), and the remaining frame interval (**Other / Wait**, which includes UI screens, GPU presentation, and vsync wait). The chart appears in the mod menu as its own **Pie Chart** category.
 
 ## Building
 
@@ -81,20 +106,20 @@ The package contains the native library, icon, and Minecraft font resource. Its 
 The package metadata is in [`lip.toml`](lip.toml). Push a matching version tag to run the Android build and attach the `.mcmod` asset:
 
 ```sh
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.2
+git push origin v0.4.2
 ```
 
 The stable release asset URL will be:
 
 ```text
-https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.3.0/BetterF3.mcmod
+https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.4.2/BetterF3.mcmod
 ```
 
 Experimental device-testing builds use a suffix and are marked as GitHub prereleases. For example:
 
 ```text
-https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.3.0-test.1/BetterF3.mcmod
+https://github.com/VENOM-P2-GM/BetterF3-Android/releases/download/v0.4.2-test.1/BetterF3.mcmod
 ```
 
 These builds are for Android 16/Minecraft Bedrock Native validation and must not be treated as stable until a world successfully passes `Loading...`.

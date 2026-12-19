@@ -1,5 +1,6 @@
 #include "ModuleRegistry.hpp"
 #include "hud/betterf3.hpp"
+#include "core/ModLog.hpp"
 
 ModuleRegistry& ModuleRegistry::get() {
     static ModuleRegistry registry;
@@ -17,7 +18,11 @@ const std::vector<Module*>& ModuleRegistry::modules() const {
 
 void ModuleRegistry::initialize() {
     if (mInitialized) return;
-    for (auto* module : mView) module->onInit();
+    for (auto* module : mView) {
+        bettertools::log::write("module: init %s", module->moduleId.c_str());
+        module->onInit();
+        bettertools::log::write("module: init done %s", module->moduleId.c_str());
+    }
     mInitialized = true;
 }
 
