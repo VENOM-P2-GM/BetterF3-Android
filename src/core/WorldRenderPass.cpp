@@ -4,6 +4,8 @@
 #include <bettertools/memory/Signatures.hpp>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <mutex>
 
 namespace bettertools::core::worldrender {
@@ -17,6 +19,7 @@ hooks::Handle renderHook = nullptr;
 Callbacks beforeRender{};
 Callbacks afterRender{};
 std::mutex registrationMutex;
+std::atomic<std::uint64_t> renderNanoseconds{0};
 
 void draw(const Callbacks& callbacks, void* levelRenderer, void* screenContext) {
     for (const auto& entry : callbacks) {
@@ -28,7 +31,15 @@ void draw(const Callbacks& callbacks, void* levelRenderer, void* screenContext) 
 
 void render(void* levelRenderer, void* screenContext, void* view) {
     draw(beforeRender, levelRenderer, screenContext);
+    const auto renderStart = std::chrono::steady_clock::now();
     renderOriginal(levelRenderer, screenContext, view);
+    const auto renderEnd = std::chrono::steady_clock::now();
+    if (renderEnd >= renderStart) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            renderEnd - renderStart).count();
+        if (elapsed > 0) renderNanoseconds.fetch_add(
+            static_cast<std::uint64_t>(elapsed), std::memory_order_relaxed);
+    }
     draw(afterRender, levelRenderer, screenContext);
 }
 
@@ -41,6 +52,11 @@ bool install() {
     return renderHook != nullptr;
 }
 
+}
+
+double consumeRenderDurationMs() {
+    const auto nanoseconds = renderNanoseconds.exchange(0, std::memory_order_acq_rel);
+    return static_cast<double>(nanoseconds) / 1000000.0;
 }
 
 bool subscribe(Phase phase, Callback callback) {

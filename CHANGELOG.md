@@ -2,6 +2,20 @@
 
 All notable changes to BetterF3 are documented here.
 
+## [0.4.0] - 2026-12-19
+
+### Added
+
+- Optional frame-time **Pie Chart** HUD widget (off by default) with its own **Pie Chart** category in the mod menu (enable it in the BetterF3 settings, no F3+1 key combination required).
+- Pie slices show the share of the frame interval spent in each section BetterF3 can measure: **Tick** (`ClientInstance::update`), **Render** (`LevelRenderer::renderLevel`), **HUD** (BetterF3 frame build), and the unmeasured **Other / Wait** remainder of the frame.
+- Configurable chart diameter, exponential smoothing (0 to 0.95), legend on/off, unmeasured remainder on/off, chart background, solid pie vs. ring layout, and per-section slice colors.
+- The chart is draggable in the LeviLauncher HUD Editor as its own **BetterF3 Pie Chart** element and its position is saved as `hudPiePosX` / `hudPiePosY` in the BetterF3 config.
+- Deterministic host test `tests/betterf3_pie_test.cpp` covering frame accumulation, slice percentages and triangle tessellation.
+
+### Changed
+
+- `ClientInstanceUpdateEvent` now carries how long the original update call took, and the world-render pass records how long `LevelRenderer::renderLevel` runs, feeding the pie chart with real per-frame timings.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

@@ -9,7 +9,9 @@
 #include <EGL/egl.h>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <cmath>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -244,8 +246,13 @@ bool gameModeAttackDetour(void* gameMode, void* target, bool playPredictiveSound
 
 void* clientUpdateDetour(void* clientInstance, bool value) {
     if (clientInstance) currentClientInstance.store(clientInstance, std::memory_order_release);
+    const auto updateStart = std::chrono::steady_clock::now();
     void* result = clientUpdateOriginal ? clientUpdateOriginal(clientInstance, value) : nullptr;
-    ClientInstanceUpdateEvent event{reinterpret_cast<bettertools::sdk::ClientInstance*>(clientInstance)};
+    const double updateMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - updateStart).count();
+    ClientInstanceUpdateEvent event{
+        reinterpret_cast<bettertools::sdk::ClientInstance*>(clientInstance),
+        std::isfinite(updateMs) && updateMs >= 0.0 ? updateMs : 0.0};
     bus().publish(event);
     return result;
 }
